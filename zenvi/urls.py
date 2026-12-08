@@ -1,10 +1,16 @@
 from django.urls import path
 
-from . import calendar_views, repository_views, view_as, views
+from . import calendar_views, connection_views, repository_views, view_as, views
 
 app_name = "zenvi"
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("conexoes/", connection_views.connections, name="connections"),
+    path("conexoes/nova/<slug:provider>/", connection_views.connection_edit, name="connection_add"),
+    path("conexoes/<int:connection_id>/", connection_views.connection_edit, name="connection_edit"),
+    path("conexoes/<int:connection_id>/sincronizar/", connection_views.connection_sync, name="connection_sync"),
+    path("conexoes/fontes/<slug:source>/", connection_views.report_source, name="report_source"),
+    path("conexoes/<int:connection_id>/fontes/<slug:source>/", connection_views.report_source, name="connection_source"),
     path("ver-como/", view_as.start, name="view_as"),
     path("ver-como/sair/", view_as.stop, name="view_as_stop"),
     path("calendario/", calendar_views.calendar_view, name="calendar"),

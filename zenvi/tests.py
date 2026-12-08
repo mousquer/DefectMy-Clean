@@ -3,6 +3,7 @@ import os
 import re
 from datetime import timedelta
 from io import BytesIO
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 from unittest.mock import patch
@@ -30,8 +31,9 @@ from .code_search import archive_matches
 from .identity_models import LoginBranding, OktaIdentity
 from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, Membership, Reference, ScanFeed, Squad
 from .okta import SESSION_IDENTITY_KEY
+from .openasm import OpenASM
 from .providers import GitLab, IntegrationError, secret, validate_connection_options
-from .sync import import_report, normalize_was, sync_gitlab
+from .sync import import_report, normalize_was, sync_github, sync_gitlab, sync_openasm
 from .tasks import synchronize_connections
 
 
@@ -236,6 +238,138 @@ class DashboardTests(TestCase):
                 "action": "queue_sync", "_selected_action": [connection.pk],
             }).status_code, 302)
         queue.assert_called_once_with(self.admin.pk, [connection.pk])
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_guided_connection_masks_secrets_preserves_identifiers_and_enforces_roles(self):
+        self.client.force_login(self.admin)
+        catalog = reverse("zenvi:connections")
+        self.assertContains(self.client.get(catalog), "OpenASM")
+        add = reverse("zenvi:connection_add", args=["vanta"])
+        value = "synthetic-vanta-secret-21875"
+        form = {"name": "meu-vanta", "enabled": "on", "credential_id": "minha-conta", "credential_secret": value}
+        self.assertEqual(self.client.post(add, form).status_code, 302)
+        connection = Connection.objects.get(name="meu-vanta")
+        edit = reverse("zenvi:connection_edit", args=[connection.pk])
+        page = self.client.get(edit)
+        self.assertContains(page, "•••••21875")
+        self.assertContains(page, "minha-conta")
+        self.assertNotContains(page, value)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertNotContains(self.client.post(add, form), value)
+        self.assertEqual(self.client.post(edit, {**form, "credential_secret": ""}).status_code, 302)
+        self.assertEqual(secret(Connection.objects.get(pk=connection.pk), "CLIENT_SECRET"), value)
+
+        self.client.force_login(self.owner)
+        self.client.post(reverse("zenvi:view_as"), {"profile": self.admin.membership.pk})
+        self.assertContains(self.client.get(edit), '<fieldset class="connection-fields" disabled>', html=False)
+        sync = reverse("zenvi:connection_sync", args=[connection.pk])
+        self.assertEqual(self.client.post(sync).status_code, 403)
+        self.client.post(reverse("zenvi:view_as_stop"))
+        for user in (self.manager, self.sre, self.lead, self.dev):
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(edit).status_code, 403)
+            self.assertEqual(self.client.get(catalog).status_code, 403)
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_guided_gitlab_and_openasm_forms_capture_only_provider_fields(self):
+        self.client.force_login(self.admin)
+        add = reverse("zenvi:connection_add", args=["gitlab"])
+        data = {"name": "gitlab-form", "enabled": "on", "base_url": "https://gitlab.com",
+                "groups": "org/equipe", "projects": "org/equipe/subgrupo/repositorio"}
+        response = self.client.post(add, data)
+        self.assertEqual(response.context["form"].errors.as_data()["credential_token"][0].code, "required")
+        response = self.client.post(add, {**data, "credential_token": "synthetic-gitlab-token"})
+        self.assertEqual(response.status_code, 302)
+        saved = Connection.objects.get(name="gitlab-form")
+        self.assertEqual(saved.options["groups"], ["org/equipe"])
+        self.assertEqual(saved.options["projects"], ["org/equipe/subgrupo/repositorio"])
+        asm = reverse("zenvi:connection_add", args=["openasm"])
+        data = {"name": "workspace", "enabled": "on", "base_url": "https://asm.example.test",
+                "credential_token": "synthetic-asm-key", "authorize_origin": "on"}
+        self.assertContains(self.client.post(asm, data), "O Super Admin precisa autorizar")
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.post(asm, data).status_code, 302)
+        self.assertTrue(IntegrationOrigin.objects.filter(kind="openasm", url=data["base_url"]).exists())
+
+    def test_github_sync_registers_metadata_and_uses_existing_inventory_roles(self):
+        connection = Connection.objects.create(
+            name="github-form", provider="github", secret_name="GITHUB_TEST", options={"repositories": ["org/sample"]},
+        )
+        payloads = [
+            {"id": 550, "full_name": "org/sample", "default_branch": "main", "owner": {"login": "org"}},
+            [{"sha": "sample-commit", "commit": {"committer": {"date": "2026-11-01T15:00:00Z"}}}],
+            [{"updated_at": "2026-11-02T15:00:00Z"}],
+            {"Python": 123},
+        ]
+        with patch.dict(os.environ, {"GITHUB_TEST_TOKEN": "synthetic-gh"}):
+            with patch("zenvi.providers.GitHub.json", side_effect=[(p, {}) for p in payloads]) as fetch:
+                self.assertEqual(list(sync_github(connection)), [])
+                self.assertEqual(fetch.call_args_list[0].args, ("/repos/org/sample",))
+        asset = Asset.objects.get(connection=connection, github_id=550)
+        self.assertEqual(asset.repository_path, "org/sample")
+        self.assertEqual(asset.commit_sha, "sample-commit")
+        self.assertEqual(asset.owners, ["org"])
+        self.client.force_login(self.dev)
+        inventory = self.client.get(reverse("zenvi:inventory"), {"q": "org/sample"})
+        self.assertEqual(list(inventory.context["page"]), [])
+        self.dev.membership.assets.add(asset)
+        self.assertContains(self.client.get(reverse("zenvi:inventory"), {"q": "org/sample"}), "org/sample")
+
+    def test_openasm_imports_existing_findings_reuses_feed_and_removes_url_credentials(self):
+        connection = Connection.objects.create(
+            name="openasm-test", provider="openasm", options={"base_url": "https://asm.example.test"},
+            secret_name="ASM_TEST",
+        )
+        IntegrationOrigin.objects.create(kind="openasm", url=connection.options["base_url"])
+        report = {"id": "e67453d3-0224-4bca-80f9-9ef3c4e89ba4", "name": "Achado externo de teste",
+                  "severity": "high", "cve": ["CVE-2025-11224"], "firstDetected": "2026-11-01T17:00:00Z",
+                  "affectedUrl": "https://application.example.test/status?secret=synthetic-parameter"}
+        with patch.dict(os.environ, {"ASM_TEST_API_KEY": "synthetic-asm"}):
+            with patch("zenvi.openasm.OpenASM.query_pages", return_value=[report]) as read:
+                self.assertEqual(sync_openasm(connection, self.owner), [])
+                connection.name = "workspace-renomeado"
+                connection.save(update_fields=["name"])
+                self.assertEqual(sync_openasm(connection, self.owner), [])
+                self.assertEqual(read.call_args.args[0]["from"], "vulnerabilities")
+        feed = ScanFeed.objects.get(connection=connection, source=ScanFeed.Source.OPENASM)
+        finding = Finding.objects.get(test=feed.test)
+        self.assertEqual(finding.severity, "High")
+        self.assertIn("CVE-2025-11224", finding_vulnerability_id_strings(finding))
+        self.assertNotIn("synthetic-parameter", str(finding.endpoints.all()))
+
+    def test_openasm_mcp_reads_pages_using_only_the_findings_query(self):
+        def message(identifier, rows, cursor=None):
+            data = {"data": {"findings": {"rows": rows, "nextCursor": cursor}}}
+            payload = {"id": identifier, "result": {"content": [{"type": "text", "text": json.dumps(data)}]}}
+            return f"event: message\ndata: {json.dumps(payload)}\n\n".encode()
+
+        stream = SimpleNamespace(raw=BytesIO(message(2, [{"id": "first"}], "step2") + message(3, [{"id": "last"}])))
+        asm = OpenASM.__new__(OpenASM)
+        with patch.object(asm, "_send") as send:
+            self.assertEqual(list(asm._findings_pages(None, "/api/mcp/message", "sample", stream, {
+                "from": "vulnerabilities",
+            })), [{"id": "first"}, {"id": "last"}])
+        payloads = [call.args[-1] for call in send.call_args_list]
+        self.assertEqual([entry["name"] for entry in payloads], ["query_attack_surface", "query_attack_surface"])
+        self.assertEqual(payloads[-1]["arguments"]["queries"]["findings"]["cursor"], "step2")
+
+    def test_guided_artifact_source_only_accepts_a_repository_from_that_connection(self):
+        self.asset_a.gitlab_id = 100
+        self.asset_a.save(update_fields=["gitlab_id"])
+        self.asset_c.gitlab_id = 200
+        self.asset_c.save(update_fields=["gitlab_id"])
+        self.client.force_login(self.admin)
+        route = reverse("zenvi:connection_source", args=[self.asset_a.connection_id, "gitlab"])
+        data = {
+            "name": "relatorio-sca", "category": "sca", "scan_type": "GitLab Dependency Scanning Report",
+            "external_id": "dependency-scanning", "artifact_path": "gl-dependency-scanning-report.json",
+        }
+        attempted = self.client.post(route, {**data, "asset": self.asset_c.pk})
+        self.assertEqual(attempted.context["form"].errors.as_data()["asset"][0].code, "invalid_choice")
+        self.assertEqual(self.client.post(route, {**data, "asset": self.asset_a.pk}).status_code, 302)
+        source = ScanFeed.objects.get(name="relatorio-sca")
+        self.assertEqual(source.asset_id, self.asset_a.pk)
+        self.assertEqual(source.source, ScanFeed.Source.GITLAB)
 
     def test_worker_rechecks_permissions_after_the_request_is_queued(self):
         with patch("zenvi.integration_sync.run_sync") as run:

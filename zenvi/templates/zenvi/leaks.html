@@ -2,7 +2,7 @@
 {% block title %}Vazamentos · {{ security_app_name }}{% endblock %}
 {% block content %}
 <h1>Vazamentos</h1>
-{% if configure %}<p><a href="{% url 'zenvi_admin:zenvi_scanfeed_add' %}">Configurar fonte de relatórios</a></p>{% endif %}
+{% if configure %}<p><a href="{% url 'zenvi:report_source' 'manual' %}">Configurar fonte de relatórios</a></p>{% endif %}
 <section class="panel">
   <form method="get">
     <div class="filters">

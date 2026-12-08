@@ -120,15 +120,22 @@ docker compose exec -T celeryworker python manage.py zenvi_alerts
 
 ## Configuração das integrações
 
-Em **Administração → Conexões**, crie uma conexão, escolha o provedor e preencha os campos de credencial. Admins e Super Admins podem manter essas conexões. O DefectMy guarda as credenciais criptografadas no PostgreSQL e mostra somente se estão cadastradas. A mesma chave do servidor deve acompanhar os backups. Conexões legadas ainda leem as variáveis existentes até você cadastrar as credenciais pela tela.
+Abra **Conexões** no menu do painel, escolha a ferramenta e preencha o formulário. Admins e Super Admins podem manter conexões. Os segredos ficam criptografados no PostgreSQL e a tela mostra seus cinco últimos caracteres. Credenciais de até cinco caracteres ficam totalmente ocultas. Identificadores como o Client ID do Vanta permanecem visíveis. Deixe o campo de senha ou token em branco ao editar para manter o valor atual. A chave de criptografia do servidor deve acompanhar os backups.
 
-Para a PoC do GitLab, escolha **GitLab**, preencha **Token ou chave de API** com um token de leitura do projeto e informe a origem e o caminho completo em **Opções**. Use, por exemplo:
+- **GitLab** usa o endereço HTTPS e um token de leitura. Informe grupos ou projetos, um caminho por linha. Depois de sincronizar, use **Adicionar artefato do GitLab CI** para selecionar o ativo, o job, o arquivo e o parser. O job precisa publicar o arquivo em `artifacts:paths`.
+- **GitHub.com** usa um token fine-grained e uma organização ou caminhos `dono/repositorio`. Use permissões de leitura em **Metadata**, **Contents** e **Pull requests**. A sincronização lê inventário, commits, PRs e linguagens. [Permissões de tokens GitHub](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+- **OpenASM** usa o endereço HTTPS e a chave do workspace obtida em **Settings → API keys**. O Super Admin autoriza o endereço na primeira configuração. A instância precisa expor `/api/mcp` com transporte SSE e a ferramenta de leitura `query_attack_surface`. A sincronização importa achados abertos já registrados e seus CVEs. [Documentação do OpenASM](https://docs.oasm.io/settings/mcp)
+- **Tenable Cloud** usa Access Key e Secret Key. Na conexão salva, adicione uma fonte de rede pelo ID do scan ou uma fonte WAS pelo UUID do ativo.
+- **Vanta**, **Movidesk**, **Claude** e **Gemini** têm formulários próprios. Os provedores de IA são usados nos resumos executivos.
+- Para scanners com relatórios compatíveis, use **Adicionar fonte de relatório**, escolha o ativo e selecione o formato. A lista vem dos parsers instalados na base DefectDojo.
+
+Na PoC com um único projeto, informe o caminho completo em **Projetos GitLab**. Se estiver migrando uma configuração legada em JSON, o equivalente é o exemplo a seguir.
 
 ```json
 {"base_url": "https://gitlab.com", "projects": ["empresa/grupo/meu-projeto"]}
 ```
 
-Para sincronizar os projetos ativos de um grupo e seus subgrupos, use `groups` com o caminho completo. Cadastre um token do grupo com papel **Reporter** e escopos `read_api` e `read_repository`. Guarde o token na conexão e use nomes fictícios nos exemplos versionados. [Tokens de grupo do GitLab](https://docs.gitlab.com/user/group/settings/group_access_tokens/) Para um GitLab próprio, o Super Admin autoriza primeiro a origem HTTPS em **Administração → Origens autorizadas de integração**. Depois, selecione a conexão e use **Sincronizar conexões selecionadas**. Confira a última execução na lista e abra **Repositórios**. Os Cards são issues GitLab identificadas pelo IID no projeto.
+Para sincronizar os projetos ativos de um grupo e seus subgrupos, preencha **Grupos GitLab** com o caminho completo. Cadastre um token do grupo com papel **Reporter** e escopos `read_api` e `read_repository`. Guarde o token na conexão e use nomes fictícios nos exemplos versionados. [Tokens de grupo do GitLab](https://docs.gitlab.com/user/group/settings/group_access_tokens/) Para um GitLab próprio, o Super Admin autoriza primeiro a origem HTTPS em **Administração → Origens autorizadas de integração**. Depois, abra a conexão e clique em **Sincronizar agora**. Confira a última execução e abra **Repositórios**. Os Cards são issues GitLab identificadas pelo IID no projeto.
 
 | Conexão | Campos no DefectMy | Configuração |
 | --- | --- | --- |
@@ -169,7 +176,7 @@ O job precisa expor o arquivo também em `artifacts:paths`. Para obter CVEs, a i
 
 ### Sincronização
 
-Na lista de conexões, use **Sincronizar conexões selecionadas** para executar pelo site. O comando de terminal continua disponível para agendamento. Substitua `admin` pelo usuário Super Admin definido na VPS. O argumento `--connection` permite escolher uma conexão. Para atualização periódica, agende este comando no cron ou no systemd da VPS.
+Na página da conexão, use **Sincronizar agora** para executar pelo site. O comando de terminal continua disponível para agendamento. Substitua `admin` pelo usuário Super Admin definido na VPS. O argumento `--connection` permite escolher uma conexão. Para atualização periódica, agende este comando no cron ou no systemd da VPS.
 
 ```bash
 docker compose exec -T uwsgi python manage.py zenvi_sync --actor admin

@@ -2,7 +2,7 @@ import hashlib
 import json
 from collections import defaultdict
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 from django.core.exceptions import ValidationError
@@ -12,7 +12,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import Asset, Reference, ScanFeed
-from .providers import CVE, MAX_REPORT_BYTES, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope
+from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope
 
 
 @transaction.atomic
@@ -68,17 +68,20 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
 
 
 @transaction.atomic
-def update_project(connection, project, metadata):
+def update_repository(connection, repository_id, metadata):
     from dojo.models import Product, Product_Type
 
-    asset = Asset.objects.select_for_update().filter(connection=connection, gitlab_id=project["id"]).first()
+    identifier = {f"{connection.provider}_id": repository_id}
+    asset = Asset.objects.select_for_update().filter(connection=connection, **identifier).first()
     if asset is None:
-        product_type, _ = Product_Type.objects.get_or_create(name="GitLab Zenvi")
+        label = connection.get_provider_display()
+        full_path = metadata[f"{connection.provider}_path"]
+        product_type, _ = Product_Type.objects.get_or_create(name=f"{label} Zenvi")
         product, _ = Product.objects.get_or_create(
-            name=f"GitLab {connection.pk}/{project['id']} · {project['path_with_namespace']}"[:255],
-            defaults={"prod_type": product_type, "description": "Repositório importado pela integração GitLab."},
+            name=f"{label} {connection.pk}/{repository_id} · {full_path}"[:255],
+            defaults={"prod_type": product_type, "description": f"Repositório importado pela integração {label}."},
         )
-        asset = Asset(product=product, connection=connection, gitlab_id=project["id"])
+        asset = Asset(product=product, connection=connection, **identifier)
     for field, value in metadata.items():
         setattr(asset, field, value)
     asset.synced_at = timezone.now()
@@ -113,7 +116,7 @@ def sync_gitlab(connection, user):
             continue
         seen.add(project["id"])
         try:
-            asset = update_project(connection, project, client.project_metadata(project))
+            asset = update_repository(connection, project["id"], client.project_metadata(project))
             feeds = list(ScanFeed.objects.filter(asset=asset, enabled=True, source=ScanFeed.Source.GITLAB))
             if not (feeds or templates) or not asset.default_branch:
                 continue
@@ -155,6 +158,24 @@ def sync_gitlab(connection, user):
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
     Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen).update(discoverable=False)
     yield from sync_references(connection, client)
+
+
+def sync_github(connection):
+    client = GitHub(connection)
+    seen = set()
+    for repo in client.repositories(connection.options):
+        identifier = int(repo["id"])
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        try:
+            update_repository(connection, identifier, client.repository_metadata(repo))
+        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            Asset.objects.filter(connection=connection, github_id=identifier).exclude(
+                github_path__iexact=repo["full_name"],
+            ).update(discoverable=False)
+            yield f"Repositório GitHub {identifier}: {safe_message(exc)}"
+    Asset.objects.filter(connection=connection, github_id__isnull=False).exclude(github_id__in=seen).update(discoverable=False)
 
 
 def safe_message(exc):
@@ -259,3 +280,75 @@ def sync_references(connection, client=None):
             reference.save(update_fields=["title", "url", "status", "checked_at"])
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
             yield f"Vínculo {reference.pk}: {safe_message(exc)}"
+
+def normalize_openasm(row):
+    path = row.get("affectedUrl") or ""
+    endpoint = urlsplit(path)
+    cves = row.get("cve") or []
+    title = row["name"][:511]
+    severity = row["severity"].capitalize()
+    if severity not in {"Critical", "High", "Medium", "Low", "Info"}:
+        raise IntegrationError("Severidade inesperada no OpenASM.")
+    finding = {
+        "title": title, "description": (row.get("description") or title)[:4000],
+        "mitigation": (row.get("solution") or "")[:2000], "severity": severity,
+        "static_finding": False, "dynamic_finding": True, "unique_id_from_tool": str(UUID(row["id"])),
+        "vulnerability_ids": sorted({cve.upper() for cve in cves if isinstance(cve, str) and CVE.fullmatch(cve)}),
+    }
+    if endpoint.scheme in {"https", "http"} and endpoint.hostname and not endpoint.username and not endpoint.password:
+        finding["endpoints"] = [endpoint._replace(query="", fragment="").geturl()[:750]]
+    if row.get("firstDetected"):
+        detected = parse_datetime(row["firstDetected"])
+        if detected:
+            finding["date"] = detected.date().isoformat()
+    return finding
+
+
+@transaction.atomic
+def openasm_feed(connection):
+    from dojo.models import Product, Product_Type
+
+    existing = ScanFeed.objects.filter(asset__connection=connection, source=ScanFeed.Source.OPENASM, name="openasm").first()
+    if existing:
+        return existing
+    product_type, _ = Product_Type.objects.get_or_create(name="OpenASM")
+    product, _ = Product.objects.get_or_create(
+        name=f"OpenASM {connection.pk} · {connection.name}",
+        defaults={"prod_type": product_type, "description": "Achados registrados no workspace OpenASM."},
+    )
+    asset, _ = Asset.objects.get_or_create(product=product, defaults={
+        "connection": connection, "kind": Asset.Kind.NETWORK, "exposure": Asset.Exposure.EXTERNAL,
+    })
+    feed, _ = ScanFeed.objects.get_or_create(asset=asset, name="openasm", defaults={
+        "connection": connection, "source": ScanFeed.Source.OPENASM, "category": ScanFeed.Category.INFRA,
+        "scan_type": "Generic Findings Import",
+    })
+    return feed
+
+
+def sync_openasm(connection, user):
+    from .openasm import OpenASM
+
+    query = {
+        "from": "vulnerabilities",
+        "select": ["id", "name", "severity", "description", "solution", "cve", "affectedUrl", "firstDetected"],
+        "where": {"field": "isOpen", "op": "eq", "value": "true"},
+        "limit": 25,
+    }
+    findings = {}
+    report_size = 20
+    for row in OpenASM(connection).query_pages(query):
+        finding = normalize_openasm(row)
+        key = finding["unique_id_from_tool"]
+        if key not in findings:
+            serialized = json.dumps(finding, sort_keys=True)
+            report_size += len(serialized) + 1
+            if report_size > MAX_REPORT_BYTES:
+                raise IntegrationError("Relatório OpenASM ultrapassa 32 MiB.")
+            findings[key] = serialized
+    if findings:
+        report = ('{"findings":[' + ",".join(findings[key] for key in sorted(findings)) + "]}").encode()
+        feed = openasm_feed(connection)
+        if feed.enabled:
+            import_report(feed.pk, user, "openasm.json", report)
+    return []

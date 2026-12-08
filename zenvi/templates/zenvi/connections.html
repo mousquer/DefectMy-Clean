@@ -1,0 +1,62 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Conexões · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Conexões</h1>
+<section class="panel" aria-labelledby="configured-title">
+  <h2 id="configured-title">Conexões cadastradas</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Conexão</th><th scope="col">Ferramenta</th><th scope="col">Estado</th><th scope="col">Última sincronização</th></tr></thead>
+      <tbody>
+        {% for connection in rows %}
+        <tr>
+          <td><a href="{% url 'zenvi:connection_edit' connection.pk %}">{{ connection.name }}</a></td>
+          <td>{{ connection.get_provider_display }}</td>
+          <td>{% if connection.enabled %}Ativa{% else %}Inativa{% endif %}</td>
+          <td>
+            {% if connection.last_error %}<strong class="critical">{{ connection.last_error }}</strong><br>{% endif %}
+            {{ connection.last_success|date:"d/m/Y H:i"|default:"Sem execução concluída" }}
+          </td>
+        </tr>
+        {% empty %}<tr><td colspan="4">Nenhuma conexão cadastrada.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% if not request.zenvi_preview %}
+<section aria-labelledby="add-title">
+  <h2 id="add-title">Adicionar conexão</h2>
+  <div class="connection-catalog">
+    {% for provider, label, description in providers %}
+      <a class="panel connection-option" href="{% url 'zenvi:connection_add' provider %}">
+        <strong>{{ label }}</strong><span class="muted">{{ description }}</span>
+      </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+<section class="panel" aria-labelledby="reports-title">
+  <h2 id="reports-title">Relatórios de scanners</h2>
+  {% if not request.zenvi_preview %}
+    <p><a class="button secondary" href="{% url 'zenvi:report_source' 'manual' %}">Adicionar fonte de relatório</a></p>
+  {% endif %}
+  {% for source in manual_sources %}
+    <p>{{ source.asset }} · {{ source.scan_type }}{% if source.enabled and not request.zenvi_preview %} · <a href="{% url 'zenvi:upload' source.pk %}">Enviar relatório</a>{% endif %}</p>
+  {% empty %}<p class="muted">Nenhuma fonte de envio configurada.</p>{% endfor %}
+</section>
+<section class="panel" aria-labelledby="access-title">
+  <h2 id="access-title">Administração</h2>
+  <div class="actions">
+    {% if owner %}
+      <a class="button" href="{% url 'zenvi:view_as' %}">Ver como</a>
+      <a href="{% url 'zenvi_admin:zenvi_membership_changelist' %}">Usuários e perfis</a>
+      <a href="{% url 'zenvi_admin:zenvi_squad_changelist' %}">Squads</a>
+      <a href="{% url 'zenvi_admin:zenvi_integrationorigin_changelist' %}">Origens autorizadas</a>
+    {% endif %}
+    <a href="{% url 'zenvi_admin:zenvi_asset_changelist' %}">Ativos e repositórios</a>
+    <a href="{% url 'zenvi_admin:zenvi_scanfeed_changelist' %}">Fontes de relatórios</a>
+    <a href="{% url 'zenvi_admin:zenvi_reference_changelist' %}">Cards, tickets e riscos</a>
+    <a href="{% url 'zenvi_admin:index' %}">Outras configurações</a>
+  </div>
+</section>
+{% endblock %}

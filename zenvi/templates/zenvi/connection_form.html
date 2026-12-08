@@ -1,0 +1,53 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{{ provider_label }} · Conexões · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:connections' %}">← Conexões</a></p>
+<h1>{{ provider_label }}</h1>
+{% if connection %}
+  <section class="panel">
+    <h2>Sincronização</h2>
+    <p class="muted">{{ connection.last_success|date:"d/m/Y H:i"|default:"Sem execução concluída" }}</p>
+    {% if connection.last_error %}<p class="critical">{{ connection.last_error }}</p>{% endif %}
+    {% if can_sync and not request.zenvi_preview %}
+      <form method="post" action="{% url 'zenvi:connection_sync' connection.pk %}">
+        {% csrf_token %}<button class="secondary">Sincronizar agora</button>
+      </form>
+    {% endif %}
+  </section>
+{% endif %}
+<section class="panel" aria-labelledby="settings-title">
+  <h2 id="settings-title">Configuração</h2>
+  <form method="post" autocomplete="off">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <fieldset class="connection-fields"{% if request.zenvi_preview %} disabled{% endif %}>
+      {% for field, mask in fields %}
+        <div>
+          {{ field.label_tag }}
+          {% if mask %}<p class="muted credential-mask">Credencial cadastrada <code>{{ mask }}</code></p>{% endif %}
+          {{ field }}
+          {% if field.help_text %}<small class="muted field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}
+          {{ field.errors }}
+        </div>
+      {% endfor %}
+    </fieldset>
+    {% if not request.zenvi_preview %}<button>Salvar</button>{% endif %}
+  </form>
+</section>
+{% if connection and connection.provider == 'tenable' or connection and connection.provider == 'gitlab' %}
+  <section class="panel">
+    <h2>Fontes de relatórios</h2>
+    <div class="actions">
+      {% if not request.zenvi_preview %}
+        {% if connection.provider == 'gitlab' %}
+          <a class="button secondary" href="{% url 'zenvi:connection_source' connection.pk 'gitlab' %}">Adicionar artefato do GitLab CI</a>
+        {% else %}
+          <a class="button secondary" href="{% url 'zenvi:connection_source' connection.pk 'network' %}">Adicionar fonte de rede</a>
+          <a class="button secondary" href="{% url 'zenvi:connection_source' connection.pk 'was' %}">Adicionar fonte WAS</a>
+        {% endif %}
+      {% endif %}
+    </div>
+    {% for source in sources %}<p>{{ source.asset }} · {{ source.get_source_display }} · {{ source.name }}</p>{% empty %}<p class="muted">Nenhuma fonte configurada.</p>{% endfor %}
+  </section>
+{% endif %}
+{% endblock %}

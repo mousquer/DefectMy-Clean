@@ -261,7 +261,7 @@ class IntegrationOriginAdmin(OwnerAdmin):
 class AssetAdmin(ConfigurationAdmin):
     list_display = ("__str__", "squad", "kind", "exposure", "environments", "last_commit")
     list_filter = ("kind", "exposure", "squad")
-    search_fields = ("gitlab_path", "product__name")
+    search_fields = ("gitlab_path", "github_path", "product__name")
     raw_id_fields = ("product",)
     readonly_fields = ("connection", "gitlab_id", "gitlab_path", "default_branch", "synced_at")
 

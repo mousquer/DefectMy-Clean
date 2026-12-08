@@ -5,7 +5,7 @@
 <p class="actions"><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
 <section class="panel">
   <form method="get" class="actions">
-    <label for="project-search">Caminho GitLab</label>
+    <label for="project-search">Caminho do repositório</label>
     <input id="project-search" name="q" value="{{ term }}" maxlength="200">
     <button>Buscar</button>
   </form>
@@ -13,13 +13,13 @@
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Repositório</th><th>Squad e ambiente</th><th>Owners GitLab</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR</th><th>Última importação</th></tr></thead>
+      <thead><tr><th>Repositório</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Última importação</th></tr></thead>
       <tbody>
       {% for asset in page %}
       <tr>
         <td>{% if asset.web_url %}<a href="{{ asset.web_url }}">{{ asset }}</a>{% else %}{{ asset }}{% endif %}<br>
           <a href="{% url 'zenvi:dashboard' %}?asset={{ asset.pk }}">Vulnerabilidades e CVEs</a><br>
-          <a href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}">Buscar neste repositório</a></td>
+          {% if asset.gitlab_id %}<a href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}">Buscar neste repositório</a>{% endif %}</td>
         <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
         <td>{{ asset.languages.keys|join:", "|default:"—" }}</td>

@@ -4,11 +4,11 @@ from django.utils import timezone
 
 from .models import Connection
 from .providers import IntegrationError, validate_connection_options
-from .sync import safe_message, sync_gitlab, sync_references, sync_tenable
+from .sync import safe_message, sync_github, sync_gitlab, sync_openasm, sync_references, sync_tenable
 
 
 SYNC_LOCK = 621748703762
-SYNC_PROVIDERS = ("gitlab", "tenable", "vanta", "movidesk")
+SYNC_PROVIDERS = ("gitlab", "github", "openasm", "tenable", "vanta", "movidesk")
 
 
 class SyncBusy(IntegrationError):
@@ -31,6 +31,8 @@ def run_sync(user, *, name=None, ids=None):
 def sync_selected(user, *, name, ids):
     handlers = {
         "gitlab": lambda item: sync_gitlab(item, user),
+        "github": sync_github,
+        "openasm": lambda item: sync_openasm(item, user),
         "tenable": lambda item: sync_tenable(item, user),
         "vanta": sync_references,
         "movidesk": sync_references,

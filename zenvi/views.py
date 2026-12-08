@@ -6,7 +6,7 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Max, OuterRef, Subquery
+from django.db.models import Max, OuterRef, Q, Subquery
 from django.http import HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -148,11 +148,11 @@ def inventory(request):
     assets = scoped_assets(request.user).filter(kind=Asset.Kind.REPOSITORY)
     term = request.GET.get("q", "")[:200]
     if term:
-        assets = assets.filter(gitlab_path__icontains=term)
+        assets = assets.filter(Q(gitlab_path__icontains=term) | Q(github_path__icontains=term))
     imported = Test_Import.objects.filter(
         test__engagement__product_id=OuterRef("product_id"),
     ).order_by().values("test__engagement__product_id").annotate(latest=Max("created")).values("latest")
-    page = Paginator(assets.annotate(last_import=Subquery(imported)).order_by("gitlab_path", "id"), 30)
+    page = Paginator(assets.annotate(last_import=Subquery(imported)).order_by("github_path", "gitlab_path", "id"), 30)
     return render(request, "zenvi/inventory.html", {
         **context, "term": term, "page": page.get_page(request.GET.get("page")), "query": filter_query(request),
     })

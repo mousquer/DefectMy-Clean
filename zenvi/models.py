@@ -33,8 +33,8 @@ class Membership(models.Model):
     role = models.CharField("Perfil", max_length=12, choices=Role.choices)
     squads = models.ManyToManyField(Squad, blank=True, verbose_name="Squads")
     gitlab_group_prefixes = models.TextField(
-        "Grupos ou organizações GitLab", blank=True,
-        help_text="Um grupo por linha no formato conexão:empresa/produtos. Exclusivo para DEV.",
+        "Grupos GitLab ou organizações GitHub", blank=True,
+        help_text="Um caminho por linha no formato conexão:empresa/produtos ou conexão:organizacao. Exclusivo para DEV.",
     )
     assets = models.ManyToManyField("Asset", blank=True, verbose_name="Repositórios autorizados")
 
@@ -45,6 +45,8 @@ class Membership(models.Model):
 class Connection(models.Model):
     class Provider(models.TextChoices):
         GITLAB = "gitlab", "GitLab"
+        GITHUB = "github", "GitHub"
+        OPENASM = "openasm", "OpenASM"
         TENABLE = "tenable", "Tenable Cloud"
         VANTA = "vanta", "Vanta"
         MOVIDESK = "movidesk", "Movidesk"
@@ -78,6 +80,7 @@ class ConnectionCredential(models.Model):
 class IntegrationOrigin(models.Model):
     class Kind(models.TextChoices):
         GITLAB = "gitlab", "GitLab"
+        OPENASM = "openasm", "OpenASM"
         ARTIFACT = "artifact", "Armazenamento de artefatos"
 
     kind = models.CharField("Uso", max_length=10, choices=Kind.choices)
@@ -115,6 +118,8 @@ class Asset(models.Model):
     connection = models.ForeignKey(Connection, on_delete=models.PROTECT, null=True, blank=True)
     gitlab_id = models.PositiveBigIntegerField(null=True, blank=True)
     gitlab_path = models.CharField(max_length=512, blank=True, db_index=True)
+    github_id = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
+    github_path = models.CharField(max_length=512, blank=True, db_index=True, editable=False)
     web_url = models.URLField(max_length=650, blank=True, validators=[https_only])
     default_branch = models.CharField(max_length=255, blank=True)
     languages = models.JSONField(default=dict, blank=True, editable=False)
@@ -124,17 +129,22 @@ class Asset(models.Model):
     commit_url = models.URLField(max_length=750, blank=True, editable=False)
     commit_at = models.DateTimeField("Último commit", null=True, blank=True, editable=False)
     mr_url = models.URLField(max_length=750, blank=True, editable=False)
-    mr_at = models.DateTimeField("Última atividade de MR", null=True, blank=True, editable=False)
+    mr_at = models.DateTimeField("Última atividade de MR/PR", null=True, blank=True, editable=False)
     synced_at = models.DateTimeField(null=True, blank=True, editable=False)
     discoverable = models.BooleanField(default=True, editable=False)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=("connection", "gitlab_id"), name="zenvi_gitlab_project"),
+            models.UniqueConstraint(fields=("connection", "github_id"), name="zenvi_github_repository"),
         ]
 
+    @property
+    def repository_path(self):
+        return self.gitlab_path or self.github_path
+
     def __str__(self):
-        return self.gitlab_path or str(self.product)
+        return self.repository_path or str(self.product)
 
 
 class ScanFeed(models.Model):
@@ -142,6 +152,7 @@ class ScanFeed(models.Model):
         GITLAB = "gitlab", "GitLab CI"
         NETWORK = "network", "Tenable Redes"
         WAS = "was", "Tenable WAS"
+        OPENASM = "openasm", "OpenASM"
         MANUAL = "manual", "Envio manual"
 
     class Category(models.TextChoices):

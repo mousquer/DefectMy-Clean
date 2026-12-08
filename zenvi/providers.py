@@ -64,6 +64,7 @@ def integration_origins(kind):
 
     defaults = {
         IntegrationOrigin.Kind.GITLAB: ("ZENVI_GITLAB_ORIGINS", "https://gitlab.com"),
+        IntegrationOrigin.Kind.OPENASM: ("ZENVI_OPENASM_ORIGINS", ""),
         IntegrationOrigin.Kind.ARTIFACT: ("ZENVI_ARTIFACT_ORIGINS", "https://storage.googleapis.com"),
     }
     return configured_origins(*defaults[kind]).union(
@@ -78,7 +79,13 @@ def gitlab_project_in_scope(options, path):
 
 
 def validate_connection_options(provider, options):
-    accepted = {"gitlab": {"base_url", "groups", "projects", "reports"}, "claude": {"model"}, "gemini": {"model"}}
+    accepted = {
+        "gitlab": {"base_url", "groups", "projects", "reports"},
+        "github": {"organization", "repositories"},
+        "openasm": {"base_url"},
+        "claude": {"model"},
+        "gemini": {"model"},
+    }
     if set(options) - accepted.get(provider, set()):
         raise ValidationError("Opção desconhecida. Use variáveis de ambiente para os segredos.")
     if provider == "gitlab":
@@ -108,6 +115,15 @@ def validate_connection_options(provider, options):
                 or report["category"] not in {"sca", "infra", "app", "scorecard"}
             ):
                 raise ValidationError("Relatório GitLab exige name, job, path, parser e category.")
+    if provider == "github":
+        organization = options.get("organization", "")
+        repositories = options.get("repositories", [])
+        if not valid_repository_scope(organization, repositories):
+            raise ValidationError("Informe a organização ou repositórios no formato dono/repositorio.")
+    if provider == "openasm":
+        endpoint = options.get("base_url")
+        if not isinstance(endpoint, str) or not origin(endpoint) or origin(endpoint) != endpoint.rstrip("/"):
+            raise ValidationError("Informe somente a origem HTTPS do OpenASM, sem caminho.")
     if provider in {"claude", "gemini"}:
         model = options.get("model")
         if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", model):
@@ -335,3 +351,78 @@ def summarize(connection, statistics):
     if not result:
         raise IntegrationError("O provedor não retornou texto para o resumo.")
     return result[:8000]
+
+
+
+def valid_repository_scope(organization, repositories):
+    return (
+        isinstance(organization, str)
+        and (not organization or bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", organization)))
+        and isinstance(repositories, list) and bool(organization or repositories)
+        and all(
+            isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", path)
+            and path.split("/")[1] not in {".", ".."}
+            for path in repositories
+        )
+    )
+
+
+class GitHub(Client):
+    def __init__(self, connection):
+        super().__init__("https://api.github.com", {
+            "Authorization": f"Bearer {secret(connection, 'TOKEN')}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+
+    def repositories(self, options):
+        organization = options.get("organization")
+        if organization:
+            for page in range(1, 1001):
+                rows, headers = self.json(
+                    f"/orgs/{quote(organization, safe='')}/repos",
+                    params={"page": page, "per_page": 100, "type": "all"},
+                )
+                if not isinstance(rows, list):
+                    raise IntegrationError("Lista inesperada na API GitHub.")
+                yield from (
+                    repo for repo in rows if not repo.get("archived")
+                    and repo["full_name"].split("/", 1)[0].casefold() == organization.casefold()
+                )
+                if 'rel="next"' not in headers.get("Link", ""):
+                    break
+            else:
+                raise IntegrationError("Limite de páginas do GitHub atingido.")
+        for path in options.get("repositories", []):
+            repo, _ = self.json(f"/repos/{quote(path, safe='/')}", missing=True)
+            if not isinstance(repo, dict) or repo.get("full_name", "").casefold() != path.casefold():
+                raise IntegrationError("Repositório GitHub não encontrado no caminho configurado.")
+            if repo.get("archived"):
+                raise IntegrationError("Um repositório GitHub configurado está arquivado.")
+            yield repo
+
+    def repository_metadata(self, repo):
+        route = f"/repos/{quote(repo['full_name'], safe='/')}"
+        branch = repo.get("default_branch") or ""
+        commit = {}
+        if branch:
+            try:
+                rows, _ = self.json(f"{route}/commits", params={"sha": branch, "per_page": 1}, missing=True)
+            except IntegrationError as exc:
+                if str(exc) != "Provedor respondeu HTTP 409.":
+                    raise
+                rows = []
+            commit = rows[0] if rows else {}
+        pulls, _ = self.json(
+            f"{route}/pulls", params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 1},
+            missing=True,
+        )
+        pull = pulls[0] if pulls else {}
+        languages, _ = self.json(f"{route}/languages")
+        owner = (repo.get("owner") or {}).get("login")
+        return {
+            "github_path": repo["full_name"], "default_branch": branch, "web_url": https_link(repo.get("html_url")),
+            "commit_sha": commit.get("sha", ""), "commit_url": https_link(commit.get("html_url")),
+            "commit_at": (commit.get("commit") or {}).get("committer", {}).get("date"),
+            "mr_at": pull.get("updated_at"), "mr_url": https_link(pull.get("html_url")),
+            "languages": languages or {}, "owners": [owner] if owner else [],
+        }

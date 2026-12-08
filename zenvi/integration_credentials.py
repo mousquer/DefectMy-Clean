@@ -1,4 +1,5 @@
 import json
+import os
 
 from django.conf import settings
 
@@ -9,6 +10,8 @@ from .models import ConnectionCredential
 
 CREDENTIAL_FIELDS = {
     "gitlab": {"credential_token": "TOKEN"},
+    "github": {"credential_token": "TOKEN"},
+    "openasm": {"credential_token": "API_KEY"},
     "movidesk": {"credential_token": "TOKEN"},
     "tenable": {"credential_id": "ACCESS_KEY", "credential_secret": "SECRET_KEY"},
     "vanta": {"credential_id": "CLIENT_ID", "credential_secret": "CLIENT_SECRET"},
@@ -37,3 +40,20 @@ def read_credentials(connection):
     if not isinstance(values, dict):
         raise ValueError("Credencial inválida.")
     return values
+
+
+def configured_credentials(connection):
+    saved = read_credentials(connection)
+    if saved is not None:
+        return saved
+    if not connection.secret_name:
+        return {}
+    return {
+        key: value
+        for key in CREDENTIAL_FIELDS.get(connection.provider, {}).values()
+        if (value := os.environ.get(f"{connection.secret_name}_{key}"))
+    }
+
+
+def masked_credential(value):
+    return f"•••••{value[-5:]}" if len(value) > 5 else "•••••"

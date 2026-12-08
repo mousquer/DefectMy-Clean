@@ -60,7 +60,9 @@ def scoped_assets(user):
             connection, delimiter, prefix = entry.strip().partition(":")
             prefix = prefix.strip().strip("/")
             if delimiter and connection.strip() and prefix:
-                scope |= Q(connection__name=connection.strip(), gitlab_path__startswith=f"{prefix}/")
+                scope |= Q(connection__name=connection.strip()) & (
+                    Q(gitlab_path__startswith=f"{prefix}/") | Q(github_path__istartswith=f"{prefix}/")
+                )
     return assets.filter(scope, kind=Asset.Kind.REPOSITORY, discoverable=True)
 
 
