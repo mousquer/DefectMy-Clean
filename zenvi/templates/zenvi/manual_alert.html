@@ -12,13 +12,12 @@
     {% if preview %}
       {{ form.chat.as_hidden }}
       {{ form.email.as_hidden }}
-      {{ form.note.as_hidden }}
       <input type="hidden" name="confirmation" value="{{ preview.confirmation }}">
       <h2>Prévia do aviso</h2>
       <ul>{% for channel, destination in preview.destinations %}<li>{{ channel }} · {{ destination }}</li>{% endfor %}</ul>
       <p><strong>{{ preview.subject }}</strong></p>
       <div class="description">{{ preview.message }}</div>
-      <p class="actions"><button name="action" value="confirm">Confirmar envio</button><button name="action" value="edit" class="secondary">Editar aviso</button></p>
+      <p class="actions"><button name="action" value="confirm">Confirmar envio</button><button name="action" value="edit" class="secondary">Alterar canais</button></p>
     {% else %}
       <div class="connection-fields">
         <div>{{ form.chat.label_tag }} {{ form.chat }} {{ form.chat.errors }}
@@ -27,7 +26,6 @@
         <div>{{ form.email }} {{ form.email.label_tag }} {{ form.email.errors }}
           {% if not form.email_addresses %}<small class="muted field-help">O e-mail precisa estar habilitado e o squad precisa ter responsáveis com e-mail cadastrado.</small>{% endif %}
         </div>
-        <div>{{ form.note.label_tag }} {{ form.note }} {{ form.note.errors }}</div>
       </div>
       {% if form.has_chat or form.email_addresses %}<button name="action" value="preview">Ver prévia</button>{% endif %}
     {% endif %}

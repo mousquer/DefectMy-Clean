@@ -561,22 +561,27 @@ class DashboardTests(TestCase):
         form = self.client.get(url)
         self.assertContains(form, chat.name)
         self.assertNotContains(form, other.name)
-        data = {"chat": chat.pk, "email": "true", "note": "Revisar esta dependência\r\nEnviar retorno ao squad"}
+        data = {"chat": chat.pk, "email": "true", "note": "Texto fora do resumo"}
         self.assertContains(self.client.post(url, {**data, "chat": other.pk, "action": "preview"}), "valid choice")
         with patch("zenvi.tasks.send_manual_alert.delay") as enqueue:
             preview = self.client.post(url, {**data, "action": "preview"})
             self.assertNotContains(preview, "Escolha pelo menos um canal")
             self.assertContains(preview, "team@example.test")
             self.assertContains(preview, "Confirmar envio")
+            self.assertContains(preview, "Projeto: a")
+            self.assertContains(preview, "Achados em aberto: 1")
+            self.assertNotContains(preview, self.finding_a.title)
+            self.assertNotContains(preview, "Texto fora do resumo")
             self.assertFalse(AlertDelivery.objects.exists())
             enqueue.assert_not_called()
             confirmed = {
-                **data, "note": data["note"].replace("\r\n", "\n"),
-                "action": "confirm", "confirmation": preview.context["preview"]["confirmation"],
+                **data, "action": "confirm", "confirmation": preview.context["preview"]["confirmation"],
             }
-            modified = self.client.post(url, {**confirmed, "note": "Outra mensagem"})
+            Finding.objects.filter(pk=self.finding_a.pk).update(active=False)
+            modified = self.client.post(url, confirmed)
             self.assertContains(modified, "Gere uma nova prévia")
             self.assertFalse(AlertDelivery.objects.exists())
+            Finding.objects.filter(pk=self.finding_a.pk).update(active=True)
             edited = self.client.post(url, {**confirmed, "action": "edit"})
             self.assertNotContains(edited, "Confirmar envio")
             with self.captureOnCommitCallbacks(execute=True):
@@ -596,6 +601,7 @@ class DashboardTests(TestCase):
             send_queued_alert(*args)
             send_queued_alert(*args)
         self.assertEqual(send.call_count, 2)
+        self.assertEqual({call.args[3] for call in send.call_args_list}, {preview.context["preview"]["message"]})
         saved = AlertDelivery.objects.get(event=AlertDelivery.MANUAL, channel=AlertDelivery.Channel.EMAIL)
         self.assertIsNotNone(saved.sent_at)
         self.assertContains(self.client.get(reverse("zenvi:alert_rules")), "Solicitado por")
@@ -623,8 +629,10 @@ class DashboardTests(TestCase):
         self.assertContains(self.client.get(finding), url)
         notice = {"chat": chat.pk, "action": "preview"}
         preview = self.client.post(url, notice)
-        self.assertContains(preview, self.finding_a.title)
-        self.assertContains(preview, finding)
+        self.assertContains(preview, f"Ativo: {self.asset_a}")
+        self.assertContains(preview, "Achados em aberto: 1")
+        self.assertNotContains(preview, self.finding_a.title)
+        self.assertIn(f"?asset={self.asset_a.pk}&status=open", preview.context["preview"]["message"])
         with patch("zenvi.tasks.send_manual_alert.delay") as enqueue:
             with self.captureOnCommitCallbacks(execute=True):
                 self.assertEqual(self.client.post(url, {

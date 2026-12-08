@@ -14,9 +14,11 @@ from django.views.decorators.http import require_http_methods
 
 from .access import require_configuration, scoped_assets
 from .alert_models import AlertDelivery
-from .code_search import redact_line
 from .dashboards import findings_for
-from .manual_alerts import manual_chat_destinations, manual_email_destinations, queue_manual_alert
+from .manual_alerts import (
+    manual_chat_destinations, manual_email_destinations, manual_project_summary, queue_manual_alert,
+)
+from .models import Asset
 from .views import company_context, with_details
 
 CONFIRMATION_SALT = "zenvi.manual-notice"
@@ -25,9 +27,6 @@ CONFIRMATION_SALT = "zenvi.manual-notice"
 class ManualAlertForm(forms.Form):
     chat = forms.ModelChoiceField(label="Espaço do Google Chat", queryset=None, required=False)
     email = forms.BooleanField(label="Enviar e-mail aos responsáveis do squad", required=False)
-    note = forms.CharField(
-        label="Mensagem", required=False, max_length=1500, widget=forms.Textarea(attrs={"rows": 4}),
-    )
 
     def __init__(self, *args, squad, **kwargs):
         super().__init__(*args, **kwargs)
@@ -65,18 +64,19 @@ def alert_team(request, asset_id=None, finding_id=None):
     asset = finding.test.engagement.product.zenvi_asset if finding else get_object_or_404(
         scoped_assets(request.user), pk=asset_id,
     )
-    link = reverse("zenvi:finding", args=[finding_id]) if finding else f"{reverse('zenvi:dashboard')}?asset={asset.pk}"
+    project_path = f"{reverse('zenvi:dashboard')}?asset={asset.pk}&status=open"
+    back = reverse("zenvi:finding", args=[finding_id]) if finding else project_path
     form = None
     preview = None
     if asset.squad:
         form = ManualAlertForm(request.POST if request.method == "POST" else None, squad=asset.squad)
     if form and request.method == "POST" and form.is_valid():
-        subject = " ".join(f"[Segurança] Alerta para {asset}".splitlines())[:240]
-        title = redact_line(finding.title) if finding else str(asset)
-        notes = form.cleaned_data["note"].replace("\r\n", "\n").replace("\r", "\n")
-        message = "\n\n".join(part for part in (
-            f"Squad: {asset.squad.name}\n{title}", notes, settings.SITE_URL.rstrip("/") + link,
-        ) if part)
+        open_count = findings_for(request.user, {"asset": asset, "status": "open"}).count()
+        repository = asset.kind == Asset.Kind.REPOSITORY
+        subject, message = manual_project_summary(
+            asset.repository_name if repository else str(asset), open_count,
+            settings.SITE_URL.rstrip("/") + project_path, repository=repository,
+        )
         destinations = form.destinations()
         fingerprint = sha256(json.dumps(
             [request.user.pk, asset.pk, asset.squad_id, finding_id, subject, message, destinations],
@@ -90,7 +90,7 @@ def alert_team(request, asset_id=None, finding_id=None):
                 if claims["fingerprint"] != fingerprint:
                     raise ValueError
             except (signing.BadSignature, ValueError, KeyError, TypeError):
-                form.add_error(None, "O aviso ou os destinatários mudaram. Gere uma nova prévia.")
+                form.add_error(None, "A quantidade de achados ou os destinos mudaram. Gere uma nova prévia.")
             else:
                 if queue_manual_alert(request_id, request.user, asset, finding, destinations, subject, message):
                     messages.success(request, "Aviso registrado. Confira o estado no histórico.")
@@ -106,5 +106,5 @@ def alert_team(request, asset_id=None, finding_id=None):
                 ),
             }
     return render(request, "zenvi/manual_alert.html", {
-        **company_context(request), "asset": asset, "form": form, "preview": preview, "back": link,
+        **company_context(request), "asset": asset, "form": form, "preview": preview, "back": back,
     })

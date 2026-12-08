@@ -116,9 +116,9 @@ Na aba **Calendário**, filtre por mês, dia, squad e evento. Os prazos vêm do 
 
 ### Aviso manual
 
-Super Admin e Admin podem usar **Alertar time** na lista de **Repositórios** ou na página de um achado, inclusive de infraestrutura. O ativo precisa pertencer a um squad. Selecione um espaço do Google Chat, e-mail aos responsáveis, ou ambos. Escreva a mensagem, revise a prévia e confirme o envio. O histórico em **Avisos** mostra quem solicitou a mensagem e o resultado. O horário das entregas aceitas aparece no calendário.
+Super Admin e Admin podem usar **Alertar time** na lista de **Repositórios** ou na página de um achado, inclusive de infraestrutura. O ativo precisa pertencer a um squad. Selecione um espaço do Google Chat, e-mail aos responsáveis, ou ambos. Revise a prévia com o nome do projeto ou ativo, a quantidade de achados em aberto e o link do painel, e confirme o envio. O histórico em **Avisos** mostra quem solicitou a mensagem e o resultado. O horário das entregas aceitas aparece no calendário.
 
-O Google Chat oferece os espaços ativos associados ao squad em **Avisos**, inclusive os de regras pausadas. Para e-mail, habilite o SMTP e cadastre os responsáveis com os endereços no squad. O aviso inclui um link para o ativo ou achado. Para um risco do Vanta, abra o achado vinculado e envie por ali.
+O Google Chat oferece os espaços ativos associados ao squad em **Avisos**, inclusive os de regras pausadas. Para e-mail, habilite o SMTP e cadastre os responsáveis com os endereços no squad. O link abre a lista de achados em aberto do projeto ou ativo. Para um risco do Vanta, abra o achado vinculado e envie por ali.
 
 ### Envio e histórico
 

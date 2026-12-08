@@ -17,6 +17,15 @@ Channel = AlertDelivery.Channel
 Status = AlertDelivery.Status
 
 
+def manual_project_summary(name, open_count, url, *, repository):
+    label = "Projeto" if repository else "Ativo"
+    name = " ".join(name.split())
+    return (
+        "[Segurança] Revisão de vulnerabilidades",
+        f"{label}: {name}\nAchados em aberto: {open_count}\n\nVer no painel: {url}",
+    )
+
+
 def manual_chat_destinations(squad_id):
     return Connection.objects.filter(
         enabled=True, provider=Connection.Provider.GOOGLECHAT,
