@@ -8,11 +8,12 @@ from uuid import UUID
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import Asset, Reference, ScanFeed
-from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope
+from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
 
 
 @transaction.atomic
@@ -90,42 +91,71 @@ def update_repository(connection, repository_id, metadata):
     return asset
 
 
-def gitlab_projects(client, options):
+def gitlab_projects(client, options, failures):
     for group in options.get("groups", []):
-        projects = client.pages(
-            f"/api/v4/groups/{quote(group, safe='')}/projects",
-            include_subgroups="true", with_shared="false", archived="false",
-        )
-        yield from (item for item in projects if item["path_with_namespace"].startswith(f"{group}/"))
+        try:
+            projects = client.pages(
+                f"/api/v4/groups/{quote(group, safe='')}/projects",
+                include_subgroups="true", with_shared="false", archived="false",
+            )
+            prefix = f"{group.casefold()}/"
+            yield from (
+                project for project in projects
+                if project["path_with_namespace"].casefold().startswith(prefix) and not project.get("archived")
+            )
+        except (IntegrationError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            failures.append((f"Grupo {group}: {safe_message(exc)}", Q(gitlab_path__istartswith=f"{group}/")))
 
     for path in options.get("projects", []):
-        project, _ = client.json(f"/api/v4/projects/{quote(path, safe='')}", missing=True)
-        if not isinstance(project, dict) or project.get("path_with_namespace") != path:
-            raise IntegrationError(f"Projeto GitLab não encontrado no caminho configurado: {path}.")
-        if project.get("archived"):
-            raise IntegrationError(f"O projeto GitLab {path} está arquivado.")
-        yield project
+        try:
+            project, _ = client.json(f"/api/v4/projects/{quote(path, safe='')}", missing=True)
+            if project is not None and not isinstance(project, dict):
+                raise IntegrationError("Resposta de projeto inválida.")
+            canonical_path = project.get("path_with_namespace") if project else None
+            if not isinstance(canonical_path, str) or canonical_path.casefold() != path.casefold():
+                failures.append((f"Projeto {path}: não encontrado ou sem acesso para o token.", Q()))
+            elif project.get("archived"):
+                failures.append((f"Projeto {path}: arquivado.", Q()))
+            else:
+                yield project
+        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            failures.append((f"Projeto {path}: {safe_message(exc)}", Q(gitlab_path__iexact=path)))
 
 
 def sync_gitlab(connection, user):
     client = GitLab(connection)
     seen = set()
+    failures = []
     templates = connection.options.get("reports", [])
-    for project in gitlab_projects(client, connection.options):
-        if project["id"] in seen:
-            continue
-        seen.add(project["id"])
+    for project in gitlab_projects(client, connection.options, failures):
         try:
-            asset = update_repository(connection, project["id"], client.project_metadata(project))
+            identifier = int(project["id"])
+            path = project["path_with_namespace"]
+        except (KeyError, TypeError, ValueError):
+            yield "Projeto GitLab com identificador inválido."
+            continue
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        metadata = {
+            "gitlab_path": path, "default_branch": project.get("default_branch") or "",
+            "web_url": https_link(project.get("web_url")),
+        }
+        try:
+            metadata.update(client.project_metadata(project))
+        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            yield f"Projeto {path}: metadados incompletos. {safe_message(exc)}"
+        try:
+            asset = update_repository(connection, identifier, metadata)
             feeds = list(ScanFeed.objects.filter(asset=asset, enabled=True, source=ScanFeed.Source.GITLAB))
             if not (feeds or templates) or not asset.default_branch:
                 continue
             jobs = client.latest_jobs(asset)
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
-            Asset.objects.filter(connection=connection, gitlab_id=project["id"]).exclude(
-                gitlab_path=project["path_with_namespace"],
+            Asset.objects.filter(connection=connection, gitlab_id=identifier).exclude(
+                gitlab_path=path,
             ).update(discoverable=False)
-            yield f"Projeto GitLab {project['id']}: {safe_message(exc)}"
+            yield f"Projeto {path}: {safe_message(exc)}"
             continue
         existing = set(ScanFeed.objects.filter(asset=asset).values_list("name", flat=True))
         for template in templates:
@@ -156,8 +186,13 @@ def sync_gitlab(connection, user):
                 )
             except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
-    Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen).update(discoverable=False)
-    yield from sync_references(connection, client)
+    unseen = Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen)
+    for message, retry_scope in failures:
+        if retry_scope:
+            unseen = unseen.exclude(retry_scope)
+        yield message
+    unseen.update(discoverable=False)
+    yield from sync_references(connection, client, discovered_project_ids=seen)
 
 
 def sync_github(connection):
@@ -248,7 +283,7 @@ def sync_tenable(connection, user):
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
 
 
-def sync_references(connection, client=None):
+def sync_references(connection, client=None, *, discovered_project_ids=None):
     clients = {"gitlab": GitLab, "vanta": Vanta, "movidesk": Movidesk}
     client = client or clients[connection.provider](connection)
     expected_kind = {
@@ -264,6 +299,8 @@ def sync_references(connection, client=None):
                     asset = Asset.objects.filter(product_id=reference.finding.test.engagement.product_id).first()
                 if not asset or asset.connection_id != connection.id or not asset.gitlab_id:
                     raise IntegrationError("O vínculo GitLab exige um repositório da mesma conexão.")
+                if discovered_project_ids is not None and asset.gitlab_id not in discovered_project_ids:
+                    continue
                 if not asset.discoverable or not gitlab_project_in_scope(connection.options, asset.gitlab_path):
                     continue
                 title, status, link = client.issue(asset, reference.external_id)

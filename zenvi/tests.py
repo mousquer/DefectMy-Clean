@@ -275,14 +275,14 @@ class DashboardTests(TestCase):
         self.client.force_login(self.admin)
         add = reverse("zenvi:connection_add", args=["gitlab"])
         data = {"name": "gitlab-form", "enabled": "on", "base_url": "https://gitlab.com",
-                "groups": "org/equipe", "projects": "org/equipe/subgrupo/repositorio"}
+                "groups": "org/equipe", "projects": "org/equipe/subgrupo/repositorio\r\n org/equipe/outro "}
         response = self.client.post(add, data)
         self.assertEqual(response.context["form"].errors.as_data()["credential_token"][0].code, "required")
         response = self.client.post(add, {**data, "credential_token": "synthetic-gitlab-token"})
         self.assertEqual(response.status_code, 302)
         saved = Connection.objects.get(name="gitlab-form")
         self.assertEqual(saved.options["groups"], ["org/equipe"])
-        self.assertEqual(saved.options["projects"], ["org/equipe/subgrupo/repositorio"])
+        self.assertEqual(saved.options["projects"], ["org/equipe/subgrupo/repositorio", "org/equipe/outro"])
         asm = reverse("zenvi:connection_add", args=["openasm"])
         data = {"name": "workspace", "enabled": "on", "base_url": "https://asm.example.test",
                 "credential_token": "synthetic-asm-key", "authorize_origin": "on"}
@@ -512,6 +512,54 @@ class DashboardTests(TestCase):
             adapter.return_value.json.return_value = (project, {})
             self.assertContains(self.client.post(url, data), "O projeto mudou de escopo.")
             self.assertEqual(adapter.return_value.json.call_count, 1)
+
+    def test_gitlab_sync_continues_past_inaccessible_projects_and_lists_partial_metadata(self):
+        missing_path = "org/equipe/restrito"
+        a = {"id": 811, "path_with_namespace": "org/equipe/repositorio-a", "default_branch": "main"}
+        b = {"id": 812, "path_with_namespace": "org/equipe/repositorio-b", "default_branch": "main"}
+        connection = Connection.objects.create(
+            name="gitlab-lista", provider="gitlab",
+            options={"projects": [missing_path, "Org/Equipe/Repositorio-A", b["path_with_namespace"]]},
+        )
+        stale = self.asset_a
+        Asset.objects.filter(pk=stale.pk).update(connection=connection, gitlab_id=810, gitlab_path=missing_path)
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.json.side_effect = [(None, {}), (a, {}), (b, {})]
+            gitlab.project_metadata.side_effect = [
+                {"owners": ["mantenedora"]}, IntegrationError("Provedor respondeu HTTP 403."),
+            ]
+            errors = list(sync_gitlab(connection, self.owner))
+
+        self.assertEqual(gitlab.json.call_count, 3)
+        self.assertIn(missing_path, " ".join(errors))
+        self.assertIn(b["path_with_namespace"], " ".join(errors))
+        self.assertEqual(Asset.objects.get(connection=connection, gitlab_id=811).owners, ["mantenedora"])
+        self.assertTrue(Asset.objects.get(connection=connection, gitlab_id=812).discoverable)
+        stale.refresh_from_db()
+        self.assertFalse(stale.discoverable)
+
+    def test_gitlab_sync_preserves_unchecked_repositories_after_a_temporary_provider_failure(self):
+        connection = self.asset_a.connection
+        connection.options = {"groups": ["org/equipe"], "projects": ["org/outro/visivel"]}
+        Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_id=919)
+        Reference.objects.create(
+            asset=self.asset_a, kind=Reference.Kind.GITLAB, connection=connection, external_id="12",
+            url="https://gitlab.com/org/equipe/a/-/issues/12",
+        )
+        project = {"id": 920, "path_with_namespace": "org/outro/visivel"}
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.pages.side_effect = IntegrationError("Falha de rede na integração.")
+            gitlab.json.return_value = (project, {})
+            gitlab.project_metadata.return_value = {}
+            errors = list(sync_gitlab(connection, self.owner))
+            gitlab.issue.assert_not_called()
+
+        self.assertIn("Grupo org/equipe", errors[0])
+        self.assertTrue(Asset.objects.get(connection=connection, gitlab_id=920).discoverable)
+        self.asset_a.refresh_from_db()
+        self.assertTrue(self.asset_a.discoverable)
 
     def test_gitlab_sync_discovers_assets_and_tracks_feed_history(self):
         connection = self.asset_a.connection

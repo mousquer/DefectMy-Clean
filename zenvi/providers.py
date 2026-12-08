@@ -73,8 +73,9 @@ def integration_origins(kind):
 
 
 def gitlab_project_in_scope(options, path):
-    return path in options.get("projects", []) or any(
-        path.startswith(f"{group}/") for group in options.get("groups", [])
+    path = path.casefold()
+    return any(path == project.casefold() for project in options.get("projects", [])) or any(
+        path.startswith(f"{group.casefold()}/") for group in options.get("groups", [])
     )
 
 
