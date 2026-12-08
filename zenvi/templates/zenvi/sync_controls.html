@@ -1,0 +1,17 @@
+<div class="sync-controls" data-sync-id="{{ connection.pk }}" data-sync-state="{{ status.state }}">
+  <div class="sync-state">
+    <strong data-sync-label role="status">{{ status.label }}</strong>
+    <span class="muted" data-sync-date title="Última sincronização concluída">{{ status.last_success }}</span>
+    <progress aria-label="Sincronização em andamento" class="sync-progress" data-sync-progress{% if not status.active %} hidden{% endif %}></progress>
+    <span data-sync-error class="critical sync-error"{% if not status.error %} hidden{% endif %}>{{ status.error }}</span>
+  </div>
+  {% if can_sync and not request.zenvi_preview %}
+    <form method="post" action="{% url 'zenvi:connection_sync' connection.pk %}" data-sync-form>
+      {% csrf_token %}
+      {% if from_list %}<input type="hidden" name="from_list" value="1">{% endif %}
+      <button class="secondary" type="submit" data-sync-button{% if status.active %} disabled{% endif %}>
+        {% if status.active %}Sincronizando…{% else %}Sincronizar agora{% endif %}
+      </button>
+    </form>
+  {% endif %}
+</div>

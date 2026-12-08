@@ -1,11 +1,7 @@
 import logging
-import os
 import smtplib
 from dataclasses import dataclass
 from datetime import date, timedelta
-from urllib.parse import urlsplit
-
-import requests
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -24,7 +20,8 @@ from dojo.vulnerability.queries import (
 
 from .alert_models import ActionPlan, AlertDelivery, AlertRule
 from .dashboards import is_open
-from .models import Membership
+from .google_chat import post_notice
+from .models import Connection, Membership
 from .providers import CVE
 
 logger = logging.getLogger(__name__)
@@ -140,9 +137,9 @@ def notices_for(rule, finding, today):
     if rule.send_email:
         for key, (name, address) in recipients.items():
             yield render(CHANNEL.EMAIL, key, address, name, address)
-    if rule.chat_provider:
+    if rule.chat_connection_id and rule.chat_connection.enabled:
         names = ", ".join(dict.fromkeys(name for name, _ in recipients.values())) or rule.squad.name
-        yield render(rule.chat_provider, rule.webhook_variable, rule.chat_label, names, "")
+        yield render(CHANNEL.GOOGLECHAT, str(rule.chat_connection_id), rule.chat_connection.name, names, "")
 
 
 def preview_notices(rule, today, *, limit=30):
@@ -153,22 +150,6 @@ def preview_notices(rule, today, *, limit=30):
             if len(results) >= limit:
                 return results, True
     return results, False
-
-
-def permitted_chat_url(channel, url):
-    try:
-        parsed = urlsplit(url)
-        host = parsed.hostname or ""
-        if (
-            parsed.scheme != "https" or parsed.username or parsed.password
-            or parsed.port not in (None, 443) or not parsed.path or parsed.fragment
-        ):
-            return False
-    except ValueError:
-        return False
-    if channel == CHANNEL.SLACK:
-        return host in {"hooks.slack.com", "hooks.slack-gov.com"} and parsed.path.startswith("/services/")
-    return channel == CHANNEL.TEAMS and host.endswith((".logic.azure.com", ".api.powerplatform.com", ".cloud.microsoft"))
 
 
 def send_notice(notice):
@@ -188,21 +169,14 @@ def send_notice(notice):
             return STATUS.UNKNOWN, "O serviço de e-mail não confirmou a aceitação."
         return STATUS.SENT, ""
 
-    url = os.getenv(notice.key, "")
-    if not permitted_chat_url(notice.channel, url):
-        return STATUS.FAILED, "Webhook ausente ou origem incompatível com o provedor selecionado."
-    text = f"{notice.subject}\n\n{notice.message}"
-    payload = {"text": text}
-    if notice.channel == CHANNEL.SLACK:
-        payload.update(mrkdwn=False, unfurl_links=False, unfurl_media=False)
-    try:
-        with requests.post(url, json=payload, timeout=(5, 15), allow_redirects=False, stream=True) as response:
-            if 200 <= response.status_code < 300:
-                return STATUS.SENT, ""
-            state = STATUS.FAILED if response.status_code < 500 else STATUS.UNKNOWN
-            return state, f"Provedor retornou HTTP {response.status_code}."
-    except requests.RequestException:
-        return STATUS.UNKNOWN, "O provedor de chat não confirmou a aceitação."
+    if notice.channel != CHANNEL.GOOGLECHAT:
+        return STATUS.FAILED, "Canal de chat desativado."
+    destination = Connection.objects.filter(
+        pk=notice.rule.chat_connection_id, enabled=True, provider=Connection.Provider.GOOGLECHAT,
+    ).select_related("web_credentials").first()
+    if destination is None:
+        return STATUS.FAILED, "O destino do Google Chat está desativado."
+    return post_notice(destination, notice.subject, notice.message)
 
 
 def deliver(notice, *, retry_failed=False):
@@ -227,13 +201,13 @@ def deliver(notice, *, retry_failed=False):
 
 
 def run_alerts(*, rule_id=None, retry_failed=False, max_sends=100):
-    if not settings.ZENVI_ALERTS_ENABLED:
-        return {}
     today = timezone.localdate()
     AlertDelivery.objects.filter(
         status=STATUS.SENDING, created_at__lt=timezone.now() - timedelta(minutes=20),
     ).update(status=STATUS.UNKNOWN, detail="O processo terminou sem confirmação do provedor.")
-    rules = AlertRule.objects.filter(enabled=True).select_related("squad")
+    rules = AlertRule.objects.filter(enabled=True).select_related("squad", "chat_connection")
+    if not settings.ZENVI_ALERTS_ENABLED:
+        rules = rules.filter(chat_connection__provider=Connection.Provider.GOOGLECHAT, chat_connection__enabled=True)
     if rule_id is not None:
         rules = rules.filter(pk=rule_id)
     counts = {STATUS.SENT: 0, STATUS.FAILED: 0, STATUS.UNKNOWN: 0}
@@ -245,6 +219,8 @@ def run_alerts(*, rule_id=None, retry_failed=False, max_sends=100):
             continue
         for finding in candidate_findings(rule, today).iterator(chunk_size=100):
             for notice in notices_for(rule, finding, today):
+                if notice.channel == CHANNEL.EMAIL and not settings.ZENVI_ALERTS_ENABLED:
+                    continue
                 status = deliver(notice, retry_failed=retry_failed)
                 if status is not None:
                     counts[status] += 1

@@ -8,14 +8,17 @@
     <table>
       <thead><tr><th scope="col">Conexão</th><th scope="col">Ferramenta</th><th scope="col">Estado</th><th scope="col">Última sincronização</th></tr></thead>
       <tbody>
-        {% for connection in rows %}
+        {% for row in rows %}
         <tr>
-          <td><a href="{% url 'zenvi:connection_edit' connection.pk %}">{{ connection.name }}</a></td>
-          <td>{{ connection.get_provider_display }}</td>
-          <td>{% if connection.enabled %}Ativa{% else %}Inativa{% endif %}</td>
+          <td><a href="{% url 'zenvi:connection_edit' row.connection.pk %}">{{ row.connection.name }}</a></td>
+          <td>{{ row.connection.get_provider_display }}</td>
+          <td>{% if row.connection.enabled %}Ativa{% else %}Inativa{% endif %}</td>
           <td>
-            {% if connection.last_error %}<strong class="critical">{{ connection.last_error }}</strong><br>{% endif %}
-            {{ connection.last_success|date:"d/m/Y H:i"|default:"Sem execução concluída" }}
+            {% if row.can_sync or row.status.state %}
+              {% include "zenvi/sync_controls.html" with connection=row.connection status=row.status can_sync=row.can_sync from_list=True %}
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
           </td>
         </tr>
         {% empty %}<tr><td colspan="4">Nenhuma conexão cadastrada.</td></tr>{% endfor %}
@@ -33,6 +36,16 @@
       </a>
     {% endfor %}
   </div>
+  <details class="panel">
+    <summary>Outros</summary>
+    <div class="connection-catalog connection-catalog-extra">
+      {% for provider, label, instructions in extra_providers %}
+        <a class="panel connection-option" href="{% url 'zenvi:connection_add' provider %}">
+          <strong>{{ label }}</strong><span class="muted">{{ instructions }}</span>
+        </a>
+      {% endfor %}
+    </div>
+  </details>
 </section>
 {% endif %}
 <section class="panel" aria-labelledby="reports-title">
@@ -59,4 +72,5 @@
     <a href="{% url 'zenvi_admin:index' %}">Outras configurações</a>
   </div>
 </section>
+{% include "zenvi/sync_poll.html" %}
 {% endblock %}

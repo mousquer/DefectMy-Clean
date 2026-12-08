@@ -52,6 +52,16 @@ class Connection(models.Model):
         MOVIDESK = "movidesk", "Movidesk"
         CLAUDE = "claude", "Claude"
         GEMINI = "gemini", "Gemini"
+        DATADOG = "datadog", "Datadog"
+        AWS = "aws", "AWS Security Hub"
+        GOOGLECHAT = "googlechat", "Google Chat"
+
+    class SyncState(models.TextChoices):
+        IDLE = "", "Nunca sincronizada"
+        QUEUED = "queued", "Na fila"
+        RUNNING = "running", "Sincronizando"
+        SUCCESS = "success", "Concluída"
+        FAILED = "failed", "Falhou"
 
     name = models.SlugField("Nome", max_length=80, unique=True)
     provider = models.CharField("Provedor", max_length=12, choices=Provider.choices)
@@ -61,6 +71,9 @@ class Connection(models.Model):
         validators=[RegexValidator(r"^[A-Z][A-Z0-9_]*$")],
     )
     options = models.JSONField("Opções", default=dict, blank=True)
+    sync_state = models.CharField(max_length=10, choices=SyncState.choices, blank=True, default="", editable=False)
+    sync_state_at = models.DateTimeField(null=True, blank=True, editable=False)
+    sync_token = models.UUIDField(null=True, blank=True, editable=False)
     last_success = models.DateTimeField(null=True, blank=True, editable=False)
     last_error = models.CharField(max_length=240, blank=True, editable=False)
 
@@ -143,6 +156,10 @@ class Asset(models.Model):
     def repository_path(self):
         return self.gitlab_path or self.github_path
 
+    @property
+    def repository_name(self):
+        return self.repository_path.rsplit("/", 1)[-1] or str(self.product)
+
     def __str__(self):
         return self.repository_path or str(self.product)
 
@@ -153,6 +170,8 @@ class ScanFeed(models.Model):
         NETWORK = "network", "Tenable Redes"
         WAS = "was", "Tenable WAS"
         OPENASM = "openasm", "OpenASM"
+        DATADOG = "datadog", "Datadog"
+        AWS = "aws", "AWS Security Hub"
         MANUAL = "manual", "Envio manual"
 
     class Category(models.TextChoices):

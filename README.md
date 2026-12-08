@@ -102,15 +102,15 @@ Na aba **Calendário**, filtre por mês, dia, squad e evento. Os prazos vêm do 
 
 1. Cadastre o e-mail dos usuários e selecione **Responsáveis pelos avisos** na administração do squad. Quando a lista está vazia, o sistema usa os líderes do squad com e-mail cadastrado. Responsáveis por planos abertos do achado também recebem o aviso se ainda estiverem no escopo do ativo.
 2. Abra **Avisos → Nova regra** e selecione um squad, um evento e a severidade mínima. As opções são SLA a vencer, SLA vencido, novo achado e CVE crítico detectado. Ajuste a data inicial e a antecedência conforme o período de interesse.
-3. Marque e-mail e/ou escolha um destino de chat. Para chat, indique o provedor, o nome e a variável de ambiente do webhook. Use uma regra por destino de chat quando houver mais de um.
+3. Escolha um destino do **Google Chat** e/ou marque o envio por e-mail. Para o chat, crie o webhook no espaço em **Apps e integrações**, depois salve a URL em **Conexões → Outros → Google Chat**. Vincule essa conexão à regra do squad e ative a regra. Use uma regra por destino quando houver mais de um. [Webhooks de entrada do Google Chat](https://developers.google.com/workspace/chat/quickstart/webhooks)
 4. Edite o assunto e o corpo da mensagem. As variáveis disponíveis são `{nome}`, `{email}`, `{squad}`, `{ativo}`, `{achado}`, `{severidade}`, `{cves}`, `{prazo}`, `{dias}`, `{evento}` e `{link}`. Nos e-mails, nome e endereço são preenchidos por destinatário. No chat, o texto inclui os nomes e omite os endereços.
 5. Use **Prévia dos avisos** para conferir os achados elegíveis e o texto. A prévia pode ser usada com a regra pausada e não efetua envios.
 
-### Habilitar envio na VPS
+### Envio e histórico
 
-Copie `deploy/notifications.env.example` para `deploy/notifications.env` e restrinja a leitura desse arquivo. Para e-mail, configure `DD_EMAIL_URL` com o SMTP da empresa e `ZENVI_ALERT_FROM` com o remetente. Codifique caracteres especiais da senha no URL. Para chat, salve cada webhook em sua variável `ZENVI_CHAT_...`. Use um webhook de entrada do Slack ou um fluxo do Teams Workflows que receba o campo `text` e publique no chat selecionado. [Slack Incoming Webhooks](https://api.slack.com/messaging/webhooks) · [Microsoft Teams Workflows](https://learn.microsoft.com/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+Com o worker e o Celery Beat em execução, as regras ativas com destino do Google Chat são avaliadas a cada dez minutos. O webhook fica criptografado na conexão e pertence ao espaço ou à conversa em que foi criado. Os nomes usados nas mensagens vêm dos responsáveis cadastrados no painel. Em **Avisos**, o histórico registra o evento, o destino e o estado. Quando o Google Chat aceita a mensagem, o horário aparece no calendário.
 
-Defina `ZENVI_ALERTS_ENABLED=true` no `.env`, aplique as migrações e recrie os serviços da aplicação. Com o worker e o Celery Beat em execução, as regras ativas são avaliadas a cada dez minutos. O histórico em **Avisos** registra o número do evento, o canal, o destino e o estado. Quando o provedor aceita a mensagem, o horário aparece no calendário. Quando o provedor deixa a entrega sem confirmação, o sistema preserva esse estado para evitar duplicidade.
+Para habilitar também e-mail, copie `deploy/notifications.env.example` para `deploy/notifications.env`, limite a leitura do arquivo e configure `DD_EMAIL_URL` e `ZENVI_ALERT_FROM`. Defina `ZENVI_ALERTS_ENABLED=true` no `.env` e recrie os serviços da aplicação. Entregas sem confirmação ficam registradas para evitar duplicidade.
 
 Para consultar a prévia pelo terminal, execute o comando abaixo. A opção `--send` é reservada para disparo explícito. Para repetir somente falhas definitivas de uma regra elegível, use `--rule ID --send --retry-failed`.
 
@@ -127,7 +127,11 @@ Abra **Conexões** no menu do painel, escolha a ferramenta e preencha o formulá
 - **OpenASM** usa o endereço HTTPS e a chave do workspace obtida em **Settings → API keys**. O Super Admin autoriza o endereço na primeira configuração. A instância precisa expor `/api/mcp` com transporte SSE e a ferramenta de leitura `query_attack_surface`. A sincronização importa achados abertos já registrados e seus CVEs. [Documentação do OpenASM](https://docs.oasm.io/settings/mcp)
 - **Tenable Cloud** usa Access Key e Secret Key. Na conexão salva, adicione uma fonte de rede pelo ID do scan ou uma fonte WAS pelo UUID do ativo.
 - **Vanta**, **Movidesk**, **Claude** e **Gemini** têm formulários próprios. Os provedores de IA são usados nos resumos executivos.
+- Em **Conexões → Outros → Datadog**, escolha o site e preencha API Key e Application Key com acesso de leitura a achados (`security_monitoring_findings_read`). A consulta padrão traz achados abertos. O filtro opcional aceita a sintaxe de busca do Datadog. [Listagem de achados do Datadog](https://docs.datadoghq.com/api/latest/security-monitoring/list-security-findings/)
+- Em **Conexões → Outros → AWS Security Hub**, informe a região e as chaves de uma identidade com `securityhub:GetFindings`. O token de sessão é necessário para credenciais temporárias. O ID da conta é opcional e restringe a consulta àquela conta. [GetFindings do AWS Security Hub CSPM](https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_GetFindings.html)
 - Para scanners com relatórios compatíveis, use **Adicionar fonte de relatório**, escolha o ativo e selecione o formato. A lista vem dos parsers instalados na base DefectDojo.
+
+O botão **Sincronizar agora** aparece ao lado da última execução nas conexões que importam dados. A tela acompanha se o pedido está na fila, em execução, concluído ou com falha. Durante a fila e a execução, o botão fica desabilitado.
 
 Na PoC com um único projeto, informe o caminho completo em **Projetos GitLab**. Se estiver migrando uma configuração legada em JSON, o equivalente é o exemplo a seguir.
 

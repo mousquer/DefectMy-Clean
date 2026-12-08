@@ -50,8 +50,7 @@ ZENVI_ALERT_FROM = os.environ.get("ZENVI_ALERT_FROM", "")
 ZENVI_SMTP_CONFIGURED = os.environ.get("DD_EMAIL_URL", "").startswith(
     ("smtp://", "smtps://", "smtp+tls://", "smtp+ssl://"),
 )
-if ZENVI_ALERTS_ENABLED:
-    CELERY_BEAT_SCHEDULE = {  # noqa: F405
-        **CELERY_BEAT_SCHEDULE,  # noqa: F405
-        "zenvi-sla-alerts": {"task": "zenvi.tasks.send_sla_alerts", "schedule": 600.0, "options": {"expires": 590}},
-    }
+CELERY_BEAT_SCHEDULE = {  # noqa: F405
+    **CELERY_BEAT_SCHEDULE,  # noqa: F405
+    "zenvi-sla-alerts": {"task": "zenvi.tasks.send_sla_alerts", "schedule": 600.0, "options": {"expires": 590}},
+}

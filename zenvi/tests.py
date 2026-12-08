@@ -29,11 +29,13 @@ from .alert_models import ActionPlan, AlertDelivery, AlertRule
 from .alerts import run_alerts
 from .code_search import archive_matches
 from .identity_models import LoginBranding, OktaIdentity
+from .integration_credentials import write_credentials
+from .integration_sync import sync_selected
 from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, Membership, Reference, ScanFeed, Squad
 from .okta import SESSION_IDENTITY_KEY
 from .openasm import OpenASM
 from .providers import GitLab, IntegrationError, secret, validate_connection_options
-from .sync import import_report, normalize_was, sync_github, sync_gitlab, sync_openasm
+from .sync import import_report, normalize_was, sync_cloud_security, sync_github, sync_gitlab, sync_openasm
 from .tasks import send_sla_alerts, synchronize_connections
 
 
@@ -233,11 +235,11 @@ class DashboardTests(TestCase):
         })
         self.assertContains(rejected, "Crie outra conexão")
         list_url = reverse("zenvi_admin:zenvi_connection_changelist")
-        with patch("zenvi.admin.synchronize_connections.delay") as queue:
+        with patch.object(synchronize_connections.app, "send_task") as queue:
             self.assertEqual(self.client.post(list_url, {
                 "action": "queue_sync", "_selected_action": [connection.pk],
             }).status_code, 302)
-        queue.assert_called_once_with(self.admin.pk, [connection.pk])
+        self.assertEqual(queue.call_args.args[1], (self.admin.pk, [connection.pk]))
 
     @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
     def test_guided_connection_masks_secrets_preserves_identifiers_and_enforces_roles(self):
@@ -383,6 +385,110 @@ class DashboardTests(TestCase):
         self.assertEqual(task_name, synchronize_connections.name)
         self.assertEqual(args, (self.admin.pk, [connection.pk]))
         self.assertIn("async_user_id", kwargs)
+        self.assertIn("job_token", kwargs)
+
+    def test_sync_status_and_duplicate_requests_share_one_queue_job(self):
+        self.client.force_login(self.admin)
+        connection = self.asset_a.connection
+        connection.options = {"projects": [self.asset_a.gitlab_path]}
+        connection.save(update_fields=["options"])
+        url = reverse("zenvi:connection_sync", args=[connection.pk])
+        status = reverse("zenvi:connection_status")
+
+        with patch.object(synchronize_connections.app, "send_task") as queue:
+            self.client.post(url, {"from_list": "1"})
+            response = self.client.post(url, {"from_list": "1"})
+            self.assertRedirects(response, reverse("zenvi:connections"), fetch_redirect_response=False)
+            self.assertEqual(queue.call_count, 1)
+
+        connection.refresh_from_db()
+        self.assertEqual(self.client.get(status).json()["connections"][str(connection.pk)]["state"], "queued")
+        self.assertContains(self.client.get(reverse("zenvi:connections")), "Na fila")
+
+        def import_during_progress(item, user):
+            self.assertEqual(item.pk, connection.pk)
+            self.assertEqual(Connection.objects.get(pk=connection.pk).sync_state, Connection.SyncState.RUNNING)
+            return []
+
+        with patch("zenvi.integration_sync.sync_gitlab", side_effect=import_during_progress):
+            sync_selected(self.admin, name=None, ids=[connection.pk], job_token=str(connection.sync_token))
+
+        data = self.client.get(status).json()["connections"][str(connection.pk)]
+        self.assertEqual(data["state"], "success")
+        self.assertFalse(data["active"])
+        self.client.force_login(self.dev)
+        self.assertEqual(self.client.get(status).status_code, 403)
+
+    def test_inventory_uses_a_short_name_count_and_search_action(self):
+        self.asset_a.gitlab_id = 773
+        self.asset_a.web_url = "https://gitlab.com/org/equipe/a"
+        self.asset_a.save(update_fields=["gitlab_id", "web_url"])
+        self.client.force_login(self.lead)
+        url = reverse("zenvi:inventory")
+        response = self.client.get(url)
+        self.assertContains(response, 'href="https://gitlab.com/org/equipe/a">a</a>')
+        self.assertContains(response, "1 vulnerabilidade aberta em a")
+        self.assertContains(response, "Buscar em a")
+        self.assertNotContains(response, "Buscar neste repositório")
+        Finding.objects.filter(pk=self.finding_a.pk).update(active=False)
+        response = self.client.get(url)
+        self.assertContains(response, 'class="finding-count count-empty"')
+        self.assertContains(response, "0 vulnerabilidades abertas em a")
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_google_chat_credentials_are_masked_and_rule_can_select_a_destination(self):
+        self.client.force_login(self.admin)
+        url = reverse("zenvi:connection_add", args=["googlechat"])
+        self.assertContains(self.client.get(reverse("zenvi:connections")), "Outros")
+        webhook = "https://chat.googleapis.com/v1/spaces/AAAA/messages?key=demo&token=synthetic-token-29382"
+        invalid = webhook.replace("chat.googleapis.com", "chat.example.test")
+        data = {"name": "chat-squad", "enabled": "on"}
+        self.assertContains(self.client.post(url, {**data, "credential_token": invalid}), "Cole a URL do webhook")
+        self.assertNotContains(self.client.post(url, {**data, "credential_token": invalid}), invalid)
+        self.assertEqual(self.client.post(url, {**data, "credential_token": webhook}).status_code, 302)
+        destination = Connection.objects.get(name="chat-squad")
+        detail = self.client.get(reverse("zenvi:connection_edit", args=[destination.pk]))
+        self.assertContains(detail, "•••••29382")
+        self.assertNotContains(detail, webhook)
+        response = self.client.post(reverse("zenvi:alert_rule_add"), {
+            "name": "SLA da equipe", "squad": self.group_a.pk, "trigger": AlertRule.Trigger.SLA_DUE,
+            "minimum_severity": "High", "starts_on": timezone.localdate().isoformat(), "advance_days": 3,
+            "chat_connection": destination.pk, "subject": "{evento}", "message": "{squad} · {achado}", "enabled": "on",
+        })
+        self.assertRedirects(response, reverse("zenvi:alert_rules"), fetch_redirect_response=False)
+        self.assertEqual(AlertRule.objects.get(name="SLA da equipe").chat_connection_id, destination.pk)
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_cloud_connections_import_existing_findings_without_duplication(self):
+        aws = Connection.objects.create(name="aws-security", provider="aws", options={"region": "sa-east-1"})
+        datadog = Connection.objects.create(name="observabilidade", provider="datadog", options={"site": "datadoghq.com"})
+        write_credentials(aws, {"ACCESS_KEY": "synthetic-access-key", "SECRET_KEY": "synthetic-secret-key"})
+        write_credentials(datadog, {"API_KEY": "synthetic-api-key", "APPLICATION_KEY": "synthetic-app-key"})
+        aws_rows = [{"Id": "finding-test", "ProductArn": "product-test", "Title": "Achado na AWS",
+                     "Severity": {"Label": "HIGH"}, "Vulnerabilities": [{"Id": "CVE-2025-11224"}]}]
+        dd_rows = [{"id": "finding-test", "attributes": {"attributes": {
+            "status": "open", "severity": "critical", "name": "Achado do Datadog", "cve_id": "CVE-2025-11225",
+        }, "timestamp": 1765901760}}]
+        with patch("boto3.client") as create_client:
+            client = create_client.return_value.__enter__.return_value
+            paginator = client.get_paginator.return_value
+            paginator.paginate.return_value = [{"Findings": aws_rows}]
+            self.assertEqual(sync_cloud_security(aws, self.owner), [])
+            self.assertEqual(sync_cloud_security(aws, self.owner), [])
+            client.get_paginator.assert_called_with("get_findings")
+            self.assertEqual(create_client.call_args.kwargs["region_name"], "sa-east-1")
+            self.assertEqual(paginator.paginate.call_args.kwargs["Filters"]["RecordState"], [
+                {"Value": "ACTIVE", "Comparison": "EQUALS"},
+            ])
+        with patch("zenvi.cloud_security.Datadog.json", return_value=({"data": dd_rows, "meta": {}}, {})) as datadog_read:
+            self.assertEqual(sync_cloud_security(datadog, self.owner), [])
+            self.assertEqual(datadog_read.call_args.args[0], "/api/v2/security/findings")
+            self.assertEqual(datadog_read.call_args.kwargs["params"]["filter[query]"], "@status:open")
+
+        aws_finding = Finding.objects.get(test__zenvi_feed__connection=aws)
+        self.assertIn("CVE-2025-11224", finding_vulnerability_id_strings(aws_finding))
+        dd_finding = Finding.objects.get(test__zenvi_feed__connection=datadog)
+        self.assertEqual(dd_finding.severity, "Critical")
 
     def test_sla_alert_task_accepts_defectdojo_celery_context(self):
         with patch.object(send_sla_alerts.app, "send_task") as send_task:
@@ -665,40 +771,43 @@ class DashboardTests(TestCase):
         }).status_code, 302)
         self.assertTrue(Engagement.objects.filter(name="Revisão de dependências", product_id=self.asset_a.product_id).exists())
 
-    @override_settings(ZENVI_ALERTS_ENABLED=True, ZENVI_ALERT_FROM="alerts@example.test", ZENVI_SMTP_CONFIGURED=True,
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef", ZENVI_ALERTS_ENABLED=True,
+                       ZENVI_ALERT_FROM="alerts@example.test", ZENVI_SMTP_CONFIGURED=True,
                        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_alert_preview_is_read_only_and_actual_dispatch_is_deduplicated(self):
         self.lead.email = "responsavel@example.test"
         self.lead.first_name = "Mariana"
         self.lead.save(update_fields=["email", "first_name"])
         self.group_a.alert_owners.add(self.lead)
+        destination = Connection.objects.create(name="chat-seguranca", provider=Connection.Provider.GOOGLECHAT)
+        webhook = "https://chat.googleapis.com/v1/spaces/AAAA/messages?key=test-key&token=synthetic-token"
+        write_credentials(destination, {"WEBHOOK_URL": webhook})
         rule = AlertRule.objects.create(
             name="Novo CVE", squad=self.group_a, trigger=AlertRule.Trigger.CRITICAL, send_email=True,
-            chat_provider=AlertRule.ChatProvider.SLACK, chat_label="Segurança", webhook_variable="ZENVI_CHAT_TESTE",
-            enabled=True, message="{nome} ({email}) · {cves}", subject="{evento} · {squad}",
+            chat_connection=destination, enabled=True, message="{nome} ({email}) · {cves}", subject="{evento} · {squad}",
         )
         self.client.force_login(self.admin)
         page = self.client.get(reverse("zenvi:alert_preview", args=[rule.pk]))
         self.assertContains(page, "Mariana (responsavel@example.test)")
         self.assertEqual(AlertDelivery.objects.count(), 0)
-        with patch.dict(os.environ, {"ZENVI_CHAT_TESTE": "https://hooks.slack.com/services/T/F/demo"}):
-            with patch("zenvi.alerts.requests.post") as post:
-                post.return_value.__enter__.return_value.status_code = 200
-                self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 2)
-                self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 0)
-                self.assertEqual(post.call_count, 1)
-                self.assertIn("Mariana", post.call_args.kwargs["json"]["text"])
-                self.assertNotIn("responsavel@example.test", post.call_args.kwargs["json"]["text"])
+        with patch("zenvi.google_chat.requests.post") as post:
+            post.return_value.__enter__.return_value.status_code = 200
+            self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 2)
+            self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 0)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.args[0], webhook)
+            self.assertIn("Mariana", post.call_args.kwargs["json"]["text"])
+            self.assertNotIn("responsavel@example.test", post.call_args.kwargs["json"]["text"])
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, ["responsavel@example.test"])
         self.assertEqual(AlertDelivery.objects.filter(sent_at__isnull=False, finding=self.finding_a).count(), 2)
 
-    @override_settings(ZENVI_ALERTS_ENABLED=True)
+    @override_settings(ZENVI_ALERTS_ENABLED=False)
     def test_uncertain_webhook_delivery_is_never_retried_automatically(self):
+        destination = Connection.objects.create(name="chat-seguranca", provider=Connection.Provider.GOOGLECHAT)
         rule = AlertRule.objects.create(
             name="Críticos", squad=self.group_a, trigger=AlertRule.Trigger.FINDING,
-            minimum_severity=AlertRule.Severity.CRITICAL, chat_provider=AlertRule.ChatProvider.TEAMS,
-            chat_label="Segurança", webhook_variable="ZENVI_CHAT_TESTE", enabled=True,
+            minimum_severity=AlertRule.Severity.CRITICAL, chat_connection=destination, enabled=True,
         )
         with patch("zenvi.alerts.send_notice", return_value=(AlertDelivery.Status.UNKNOWN, "Falha de confirmação")) as send:
             self.assertEqual(run_alerts(rule_id=rule.pk)[AlertDelivery.Status.UNKNOWN], 1)

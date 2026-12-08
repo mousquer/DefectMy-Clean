@@ -2,19 +2,19 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods, require_POST
 from kombu.exceptions import OperationalError
 
 from .access import require_configuration
-from .connection_forms import PROVIDERS, ProviderForm, ReportSourceForm
+from .connection_forms import EXTRA_PROVIDERS, PROVIDERS, ProviderForm, ReportSourceForm
 from .integration_credentials import write_credentials
-from .integration_sync import SYNC_PROVIDERS
+from .integration_sync import SYNC_PROVIDERS, enqueue_sync, sync_status
 from .models import Connection, IntegrationOrigin, ScanFeed
-from .tasks import synchronize_connections
 from .views import company_context
 
 
@@ -26,11 +26,18 @@ def connections_queryset():
 @require_http_methods(["GET", "HEAD"])
 def connections(request):
     require_configuration(request.user)
-    rows = connections_queryset()
+    now = timezone.now()
+    rows = [{
+        "connection": connection, "status": sync_status(connection, now),
+        "can_sync": connection.enabled and connection.provider in SYNC_PROVIDERS,
+    } for connection in connections_queryset()]
     return render(request, "zenvi/connections.html", {
         **company_context(request),
         "rows": rows,
-        "providers": [(value, label, PROVIDERS[value][0]) for value, label in Connection.Provider.choices],
+        "providers": [(value, label, PROVIDERS[value][0]) for value, label in Connection.Provider.choices
+                      if value not in EXTRA_PROVIDERS],
+        "extra_providers": [(value, Connection.Provider(value).label, instructions)
+                            for value, instructions in EXTRA_PROVIDERS.items()],
         "manual_sources": ScanFeed.objects.filter(source=ScanFeed.Source.MANUAL).select_related("asset__product"),
     })
 
@@ -64,12 +71,27 @@ def connection_edit(request, provider=None, connection_id=None):
     return render(request, "zenvi/connection_form.html", {
         **company_context(request),
         "form": form, "connection": connection, "provider_label": label,
+        "provider_instructions": EXTRA_PROVIDERS.get(provider, ""),
         "fields": [(field, form.credential_status.get(field.name)) for field in form],
         "can_sync": bool(connection and connection.enabled and connection.provider in SYNC_PROVIDERS),
+        "status": sync_status(connection, timezone.now()) if connection else None,
         "sources": ScanFeed.objects.filter(
             Q(connection=connection) | Q(asset__connection=connection, source=ScanFeed.Source.GITLAB),
         ).select_related("asset__product") if connection else ScanFeed.objects.none(),
     })
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD"])
+def connection_status(request):
+    require_configuration(request.user)
+    if getattr(request, "zenvi_preview", None):
+        raise PermissionDenied
+    now = timezone.now()
+    rows = Connection.objects.filter(provider__in=SYNC_PROVIDERS).only(
+        "pk", "sync_state", "sync_state_at", "last_success", "last_error",
+    )
+    return JsonResponse({"connections": {row.pk: sync_status(row, now) for row in rows}})
 
 
 @never_cache
@@ -80,11 +102,16 @@ def connection_sync(request, connection_id):
         raise PermissionDenied
     connection = get_object_or_404(Connection, pk=connection_id, enabled=True, provider__in=SYNC_PROVIDERS)
     try:
-        synchronize_connections.delay(request.user.pk, [connection.pk])
+        queued = enqueue_sync(request.user.pk, [connection.pk])
     except OperationalError:
         messages.error(request, "Fila indisponível. Tente novamente.")
     else:
-        messages.success(request, "Sincronização solicitada. A última execução aparece nesta página.")
+        if queued:
+            messages.success(request, "Sincronização solicitada.")
+        else:
+            messages.info(request, "Já existe uma sincronização para esta conexão.")
+    if request.POST.get("from_list") == "1":
+        return redirect("zenvi:connections")
     return redirect("zenvi:connection_edit", connection_id=connection.pk)
 
 

@@ -280,13 +280,38 @@ def action_plan(request, finding_id=None, plan_id=None):
     })
 
 
+class AlertRuleForm(forms.ModelForm):
+    class Meta:
+        model = AlertRule
+        fields = ("name", "squad", "trigger", "minimum_severity", "starts_on", "advance_days",
+                  "chat_connection", "send_email", "subject", "message", "enabled")
+        widgets = {"starts_on": forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"})}
+
+
+@require_http_methods(["GET", "POST"])
+def alert_rule_edit(request, rule_id=None):
+    require_configuration(request.user)
+    if getattr(request, "zenvi_preview", None):
+        raise PermissionDenied
+    rule = get_object_or_404(AlertRule, pk=rule_id) if rule_id else None
+    data = request.POST if request.method == "POST" else None
+    form = AlertRuleForm(data, instance=rule)
+    if data is not None and form.is_valid():
+        form.save()
+        messages.success(request, "Regra de aviso salva.")
+        return redirect("zenvi:alert_rules")
+    return render(request, "zenvi/alert_rule_form.html", {
+        **company_context(request), "form": form, "rule": rule, "fields": sorted(TEMPLATE_FIELDS),
+    })
+
+
 @require_GET
 def alert_rules(request):
     require_configuration(request.user)
     query = AlertDelivery.objects.select_related("rule")
     page = Paginator(query, 30).get_page(request.GET.get("page"))
     return render(request, "zenvi/alert_rules.html", {
-        **company_context(request), "rules": AlertRule.objects.select_related("squad"),
+        **company_context(request), "rules": AlertRule.objects.select_related("squad", "chat_connection"),
         "page": page, "query": filter_query(request), "sending_enabled": settings.ZENVI_ALERTS_ENABLED,
     })
 
@@ -294,7 +319,7 @@ def alert_rules(request):
 @require_GET
 def alert_preview(request, rule_id):
     require_configuration(request.user)
-    rule = get_object_or_404(AlertRule.objects.select_related("squad"), pk=rule_id)
+    rule = get_object_or_404(AlertRule.objects.select_related("squad", "chat_connection"), pk=rule_id)
     notices, limited = preview_notices(rule, timezone.localdate())
     return render(request, "zenvi/alert_preview.html", {
         **company_context(request), "rule": rule, "notices": notices, "limited": limited,

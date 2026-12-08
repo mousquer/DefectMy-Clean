@@ -1,0 +1,59 @@
+{% if not request.zenvi_preview %}
+<script>
+(() => {
+  const rows = [...document.querySelectorAll("[data-sync-id]")];
+  if (!rows.length) return;
+  const endpoint = "{% url 'zenvi:connection_status' %}";
+  let pending = false;
+
+  for (const row of rows) {
+    row.querySelector("[data-sync-form]")?.addEventListener("submit", (event) => {
+      const button = row.querySelector("[data-sync-button]");
+      if (button.disabled) {
+        event.preventDefault();
+        return;
+      }
+      button.disabled = true;
+      button.textContent = "Solicitando…";
+      row.querySelector("[data-sync-label]").textContent = "Enviando solicitação";
+      row.querySelector("[data-sync-progress]").hidden = false;
+    });
+  }
+
+  async function refresh() {
+    if (pending || document.hidden) return;
+    pending = true;
+    try {
+      const result = await fetch(endpoint, {cache: "no-store", headers: {"Accept": "application/json"}});
+      if (!result.ok || !result.headers.get("Content-Type")?.includes("application/json")) return;
+      const {connections} = await result.json();
+      for (const row of rows) {
+        const item = connections[row.dataset.syncId];
+        if (!item) continue;
+        row.dataset.syncState = item.state;
+        const label = row.querySelector("[data-sync-label]");
+        if (label.textContent !== item.label) label.textContent = item.label;
+        row.querySelector("[data-sync-date]").textContent = item.last_success;
+        row.querySelector("[data-sync-progress]").hidden = !item.active;
+        const error = row.querySelector("[data-sync-error]");
+        error.textContent = item.error;
+        error.hidden = !item.error;
+        const button = row.querySelector("[data-sync-button]");
+        if (button) {
+          button.disabled = item.active;
+          button.textContent = item.active ? "Sincronizando…" : "Sincronizar agora";
+        }
+      }
+    } catch {
+      // Keep the rendered state while the connection to the panel is unavailable.
+    } finally {
+      pending = false;
+    }
+  }
+
+  window.setInterval(refresh, 3500);
+  document.addEventListener("visibilitychange", refresh);
+  window.addEventListener("pageshow", refresh);
+})();
+</script>
+{% endif %}

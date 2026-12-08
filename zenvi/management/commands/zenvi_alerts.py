@@ -1,4 +1,3 @@
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
@@ -19,8 +18,6 @@ class Command(BaseCommand):
         if options["retry_failed"] and not (rule_id and options["send"]):
             raise CommandError("Informe --rule e --send para repetir falhas daquela regra.")
         if options["send"]:
-            if not settings.ZENVI_ALERTS_ENABLED:
-                raise CommandError("Os avisos externos estão desativados por configuração.")
             self.stdout.write(str(run_alerts(rule_id=rule_id, retry_failed=options["retry_failed"])))
             return
         rules = AlertRule.objects.select_related("squad").filter(pk=rule_id) if rule_id else AlertRule.objects.filter(enabled=True)

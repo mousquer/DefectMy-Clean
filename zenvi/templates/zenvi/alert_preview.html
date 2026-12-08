@@ -3,7 +3,7 @@
 {% block content %}
 <p><a href="{% url 'zenvi:alert_rules' %}">Avisos</a></p>
 <h1>Prévia · {{ rule.name }}</h1>
-<p><a href="{% url 'zenvi_admin:zenvi_alertrule_change' rule.pk %}">Editar regra e mensagem</a></p>
+{% if not request.zenvi_preview %}<p><a href="{% url 'zenvi:alert_rule_edit' rule.pk %}">Editar regra e mensagem</a></p>{% endif %}
 <p class="muted">Prévia dos achados elegíveis hoje. Variáveis: {{ fields|join:", " }}.</p>
 {% for notice in notices %}
   <section class="panel">

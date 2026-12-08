@@ -89,7 +89,11 @@ class AlertRule(models.Model):
         help_text="Usada para avisos de SLA a vencer.",
     )
     send_email = models.BooleanField("Enviar e-mail aos responsáveis", default=False)
-    chat_provider = models.CharField("Chat", max_length=10, choices=ChatProvider.choices, blank=True)
+    chat_connection = models.ForeignKey(
+        "zenvi.Connection", verbose_name="Destino no Google Chat", null=True, blank=True, on_delete=models.PROTECT,
+        limit_choices_to={"provider": "googlechat"},
+    )
+    chat_provider = models.CharField("Chat legado", max_length=10, choices=ChatProvider.choices, blank=True)
     chat_label = models.CharField("Nome do destino", max_length=100, blank=True)
     webhook_variable = models.CharField(
         "Variável de ambiente do webhook", max_length=100, blank=True,
@@ -111,17 +115,16 @@ class AlertRule(models.Model):
     def clean(self):
         if "\n" in self.subject or "\r" in self.subject:
             raise ValidationError({"subject": "Informe o assunto em uma única linha."})
-        if self.chat_provider and not (self.chat_label and self.webhook_variable):
-            raise ValidationError("Informe o nome do destino e a variável de ambiente do webhook.")
-        if not self.chat_provider and (self.webhook_variable or self.chat_label):
-            raise ValidationError("Selecione o provedor do chat.")
-        if self.enabled and not (self.send_email or self.chat_provider):
-            raise ValidationError("Escolha pelo menos um canal de envio.")
+        if self.chat_connection_id and self.chat_connection.provider != "googlechat":
+            raise ValidationError({"chat_connection": "Escolha uma conexão do Google Chat."})
+        if self.enabled and not (self.send_email or self.chat_connection_id):
+            raise ValidationError("Escolha um destino do Google Chat ou marque o envio por e-mail.")
 
 
 class AlertDelivery(models.Model):
     class Channel(models.TextChoices):
         EMAIL = "email", "E-mail"
+        GOOGLECHAT = "googlechat", "Google Chat"
         SLACK = "slack", "Slack"
         TEAMS = "teams", "Microsoft Teams"
 

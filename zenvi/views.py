@@ -6,7 +6,8 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Max, OuterRef, Q, Subquery
+from django.db.models import Count, Max, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -20,7 +21,7 @@ from dojo.vulnerability.queries import finding_vulnerability_id_strings, vulnera
 
 from .access import Role, can_configure, can_open_findings, require_configuration, role_of, scoped_assets
 from .code_search import redact_line
-from .dashboards import COLUMNS, DEFAULT_COLUMNS, DashboardFilters, dashboard_stats, findings_for
+from .dashboards import COLUMNS, DEFAULT_COLUMNS, DashboardFilters, dashboard_stats, findings_for, is_open
 from .models import Asset, Connection, Reference, SavedDashboard, ScanFeed
 from .providers import CVE, MAX_REPORT_BYTES, IntegrationError, summarize
 from .secret_reports import SECRET_REPORTS
@@ -152,7 +153,13 @@ def inventory(request):
     imported = Test_Import.objects.filter(
         test__engagement__product_id=OuterRef("product_id"),
     ).order_by().values("test__engagement__product_id").annotate(latest=Max("created")).values("latest")
-    page = Paginator(assets.annotate(last_import=Subquery(imported)).order_by("github_path", "gitlab_path", "id"), 30)
+    open_findings = findings_for(request.user).filter(
+        is_open(), test__engagement__product_id=OuterRef("product_id"),
+    ).order_by().values("test__engagement__product_id").annotate(total=Count("pk")).values("total")
+    rows = assets.annotate(
+        last_import=Subquery(imported), open_findings=Coalesce(Subquery(open_findings), 0),
+    ).order_by("github_path", "gitlab_path", "id")
+    page = Paginator(rows, 30)
     return render(request, "zenvi/inventory.html", {
         **context, "term": term, "page": page.get_page(request.GET.get("page")), "query": filter_query(request),
     })

@@ -11,6 +11,8 @@ from django.core.exceptions import ValidationError
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 GROUP_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
 CVE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
+DATADOG_SITES = ("datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com",
+                 "ap2.datadoghq.com", "uk1.datadoghq.com", "ddog-gov.com", "us2.ddog-gov.com")
 
 
 class IntegrationError(Exception):
@@ -86,6 +88,8 @@ def validate_connection_options(provider, options):
         "openasm": {"base_url"},
         "claude": {"model"},
         "gemini": {"model"},
+        "datadog": {"site", "finding_filter"},
+        "aws": {"region", "account_id"},
     }
     if set(options) - accepted.get(provider, set()):
         raise ValidationError("Opção desconhecida. Use variáveis de ambiente para os segredos.")
@@ -125,6 +129,19 @@ def validate_connection_options(provider, options):
         endpoint = options.get("base_url")
         if not isinstance(endpoint, str) or not origin(endpoint) or origin(endpoint) != endpoint.rstrip("/"):
             raise ValidationError("Informe somente a origem HTTPS do OpenASM, sem caminho.")
+    if provider == "datadog":
+        if options.get("site") not in DATADOG_SITES:
+            raise ValidationError("Escolha o site do Datadog.")
+        finding_filter = options.get("finding_filter", "")
+        if not isinstance(finding_filter, str) or len(finding_filter) > 250:
+            raise ValidationError("Informe um filtro Datadog de até 250 caracteres.")
+    if provider == "aws":
+        region = options.get("region")
+        if not isinstance(region, str) or not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-\d+", region):
+            raise ValidationError("Informe o código da região AWS, como sa-east-1.")
+        account_id = options.get("account_id", "")
+        if not isinstance(account_id, str) or (account_id and not re.fullmatch(r"[0-9]{12}", account_id)):
+            raise ValidationError("O ID da conta AWS deve ter 12 dígitos.")
     if provider in {"claude", "gemini"}:
         model = options.get("model")
         if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", model):

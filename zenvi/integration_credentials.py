@@ -17,6 +17,9 @@ CREDENTIAL_FIELDS = {
     "vanta": {"credential_id": "CLIENT_ID", "credential_secret": "CLIENT_SECRET"},
     "claude": {"credential_token": "API_KEY"},
     "gemini": {"credential_token": "API_KEY"},
+    "datadog": {"credential_id": "API_KEY", "credential_secret": "APPLICATION_KEY"},
+    "aws": {"credential_id": "ACCESS_KEY", "credential_secret": "SECRET_KEY", "credential_session": "SESSION_TOKEN"},
+    "googlechat": {"credential_token": "WEBHOOK_URL"},
 }
 
 

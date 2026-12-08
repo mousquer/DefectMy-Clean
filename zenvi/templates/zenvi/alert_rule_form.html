@@ -1,0 +1,29 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{% if rule %}Editar regra{% else %}Nova regra{% endif %} · Avisos{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:alert_rules' %}">← Avisos</a></p>
+<h1>{% if rule %}Editar regra{% else %}Nova regra{% endif %}</h1>
+<section class="panel">
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <div class="connection-fields">
+      {% for field in form %}
+        <div>
+          {{ field.label_tag }}
+          {{ field }}
+          {% if field.name == 'chat_connection' %}
+            <small class="muted field-help">Cadastre um webhook em <a href="{% url 'zenvi:connection_add' 'googlechat' %}">Conexões → Google Chat</a> para adicionar outro destino.</small>
+          {% elif field.name == 'message' %}
+            <small class="muted field-help">Variáveis disponíveis {% for field_name in fields %}<code>&#123;{{ field_name }}&#125;</code>{% if not forloop.last %}, {% endif %}{% endfor %}</small>
+          {% elif field.help_text %}
+            <small class="muted field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>
+          {% endif %}
+          {{ field.errors }}
+        </div>
+      {% endfor %}
+    </div>
+    <button>Salvar regra</button>
+  </form>
+</section>
+{% endblock %}

@@ -2,8 +2,9 @@ from django import forms
 from django.core.exceptions import ValidationError
 
 from .integration_credentials import CREDENTIAL_FIELDS, configured_credentials, encryption_configured, masked_credential
+from .google_chat import validate_webhook
 from .models import Connection, IntegrationOrigin, ScanFeed
-from .providers import integration_origins, origin, validate_connection_options
+from .providers import DATADOG_SITES, integration_origins, origin, validate_connection_options
 
 
 PROVIDERS = {
@@ -15,6 +16,15 @@ PROVIDERS = {
     "movidesk": ("Status de tickets vinculados", ()),
     "claude": ("Resumos executivos com dados agregados", ("model",)),
     "gemini": ("Resumos executivos com dados agregados", ("model",)),
+    "datadog": ("Achados do Datadog Security Monitoring", ("site", "finding_filter")),
+    "aws": ("Achados já publicados no AWS Security Hub", ("region", "account_id")),
+    "googlechat": ("Avisos de SLA e vulnerabilidades em espaços e conversas", ()),
+}
+
+EXTRA_PROVIDERS = {
+    "datadog": "Site do Datadog, API Key e Application Key com acesso de leitura aos achados.",
+    "aws": "Região do Security Hub e credenciais AWS com a permissão securityhub:GetFindings.",
+    "googlechat": "URL do webhook criada em Apps e integrações no destino do Google Chat.",
 }
 
 ORIGIN_PROVIDERS = {"gitlab": IntegrationOrigin.Kind.GITLAB, "openasm": IntegrationOrigin.Kind.OPENASM}
@@ -26,6 +36,10 @@ OPTION_LABELS = {
     "organization": "Organização GitHub",
     "repositories": "Repositórios GitHub",
     "model": "Identificador do modelo",
+    "site": "Site do Datadog",
+    "finding_filter": "Filtro de achados",
+    "region": "Região AWS",
+    "account_id": "ID da conta AWS",
 }
 LIST_FIELDS = {"groups", "projects", "repositories"}
 CREDENTIAL_LABELS = {
@@ -35,8 +49,13 @@ CREDENTIAL_LABELS = {
     "SECRET_KEY": "Chave secreta",
     "CLIENT_ID": "Client ID",
     "CLIENT_SECRET": "Client Secret",
+    "APPLICATION_KEY": "Application Key",
+    "SESSION_TOKEN": "Token da sessão AWS",
+    "WEBHOOK_URL": "URL do webhook do Google Chat",
 }
 VISIBLE_IDENTIFIERS = {"CLIENT_ID"}
+OPTIONAL_OPTIONS = {*LIST_FIELDS, "organization", "finding_filter", "account_id"}
+OPTIONAL_CREDENTIALS = {"SESSION_TOKEN"}
 
 
 class ProviderForm(forms.ModelForm):
@@ -59,9 +78,14 @@ class ProviderForm(forms.ModelForm):
                     help_text="Um caminho por linha, sem o endereço do site.",
                     initial="\n".join(options.get(name, [])),
                 )
+            elif name == "site":
+                self.fields[name] = forms.ChoiceField(
+                    label=label, choices=[(site, site) for site in DATADOG_SITES],
+                    initial=options.get(name, DATADOG_SITES[0]),
+                )
             else:
                 self.fields[name] = forms.CharField(
-                    label=label, max_length=255, required=name != "organization",
+                    label=label, max_length=250, required=name not in OPTIONAL_OPTIONS,
                     initial=options.get(name, ORIGIN_DEFAULTS.get(provider) if name == "base_url" else ""),
                     disabled=name == "base_url" and bool(self.instance.pk),
                 )
@@ -79,8 +103,9 @@ class ProviderForm(forms.ModelForm):
         for name, key in self.credential_fields.items():
             current = self.saved_credentials.get(key)
             visible = key in VISIBLE_IDENTIFIERS
+            label = "Access Key ID" if provider == "aws" and key == "ACCESS_KEY" else CREDENTIAL_LABELS[key]
             self.fields[name] = forms.CharField(
-                label=CREDENTIAL_LABELS[key], max_length=8192, required=not current,
+                label=label, max_length=8192, required=not current and key not in OPTIONAL_CREDENTIALS,
                 widget=forms.TextInput if visible else forms.PasswordInput(attrs={"autocomplete": "new-password"}),
                 initial=current if visible else None,
                 help_text="Deixe em branco para manter o valor atual." if current and not visible else "",
@@ -115,6 +140,12 @@ class ProviderForm(forms.ModelForm):
         self.new_credentials = {
             key: cleaned[field] for field, key in self.credential_fields.items() if cleaned.get(field)
         }
+        if self.provider == "googlechat" and (webhook := self.new_credentials.get("WEBHOOK_URL")):
+            try:
+                validate_webhook(webhook)
+            except ValidationError as exc:
+                self.add_error("credential_token", exc)
+                self.new_credentials.pop("WEBHOOK_URL")
         if any(value != self.saved_credentials.get(key) for key, value in self.new_credentials.items()):
             if not encryption_configured():
                 raise ValidationError("Configure a chave de criptografia do servidor antes de salvar credenciais.")

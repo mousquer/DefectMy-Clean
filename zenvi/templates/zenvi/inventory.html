@@ -13,13 +13,24 @@
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Repositório</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Última importação</th></tr></thead>
+      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Última importação</th></tr></thead>
       <tbody>
       {% for asset in page %}
       <tr>
-        <td>{% if asset.web_url %}<a href="{{ asset.web_url }}">{{ asset }}</a>{% else %}{{ asset }}{% endif %}<br>
-          <a href="{% url 'zenvi:dashboard' %}?asset={{ asset.pk }}">Vulnerabilidades e CVEs</a><br>
-          {% if asset.gitlab_id %}<a href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}">Buscar neste repositório</a>{% endif %}</td>
+        <td title="{{ asset.repository_path }}">{% if asset.web_url %}<a href="{{ asset.web_url }}">{{ asset.repository_name }}</a>{% else %}{{ asset.repository_name }}{% endif %}</td>
+        <td>
+          <a class="finding-count{% if asset.open_findings == 0 %} count-empty{% elif asset.open_findings >= 10 %} count-high{% endif %}"
+             href="{% url 'zenvi:dashboard' %}?asset={{ asset.pk }}&amp;status=open"
+             aria-label="{{ asset.open_findings }} vulnerabilidade{{ asset.open_findings|pluralize }} aberta{{ asset.open_findings|pluralize }} em {{ asset.repository_name }}">{{ asset.open_findings }}</a>
+        </td>
+        <td>
+          {% if asset.gitlab_id %}
+            <a class="icon-button" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
+               aria-label="Buscar em {{ asset.repository_name }}" title="Buscar em {{ asset.repository_name }}">
+              <span class="magnifier" aria-hidden="true"></span>
+            </a>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
         <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
         <td>{{ asset.languages.keys|join:", "|default:"—" }}</td>
@@ -27,7 +38,7 @@
         <td>{% if asset.mr_url %}<a href="{{ asset.mr_url }}">{{ asset.mr_at|date:"d/m/Y H:i" }}</a>{% else %}{{ asset.mr_at|date:"d/m/Y H:i"|default:"—" }}{% endif %}</td>
         <td>{{ asset.last_import|date:"d/m/Y H:i"|default:"—" }}</td>
       </tr>
-      {% empty %}<tr><td colspan="8">Nenhum repositório disponível.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="10">Nenhum repositório disponível.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

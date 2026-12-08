@@ -342,22 +342,24 @@ def normalize_openasm(row):
 
 
 @transaction.atomic
-def openasm_feed(connection):
+def infrastructure_feed(connection, source):
     from dojo.models import Product, Product_Type
 
-    existing = ScanFeed.objects.filter(asset__connection=connection, source=ScanFeed.Source.OPENASM, name="openasm").first()
+    existing = ScanFeed.objects.filter(asset__connection=connection, source=source, name=source).first()
     if existing:
         return existing
-    product_type, _ = Product_Type.objects.get_or_create(name="OpenASM")
+    label = connection.get_provider_display()
+    product_type, _ = Product_Type.objects.get_or_create(name=label)
     product, _ = Product.objects.get_or_create(
-        name=f"OpenASM {connection.pk} · {connection.name}",
-        defaults={"prod_type": product_type, "description": "Achados registrados no workspace OpenASM."},
+        name=f"{label} {connection.pk} · {connection.name}",
+        defaults={"prod_type": product_type, "description": f"Achados importados de {label}."},
     )
     asset, _ = Asset.objects.get_or_create(product=product, defaults={
-        "connection": connection, "kind": Asset.Kind.NETWORK, "exposure": Asset.Exposure.EXTERNAL,
+        "connection": connection, "kind": Asset.Kind.NETWORK,
+        "exposure": Asset.Exposure.EXTERNAL if source == ScanFeed.Source.OPENASM else "",
     })
-    feed, _ = ScanFeed.objects.get_or_create(asset=asset, name="openasm", defaults={
-        "connection": connection, "source": ScanFeed.Source.OPENASM, "category": ScanFeed.Category.INFRA,
+    feed, _ = ScanFeed.objects.get_or_create(asset=asset, name=source, defaults={
+        "connection": connection, "source": source, "category": ScanFeed.Category.INFRA,
         "scan_type": "Generic Findings Import",
     })
     return feed
@@ -372,20 +374,35 @@ def sync_openasm(connection, user):
         "where": {"field": "isOpen", "op": "eq", "value": "true"},
         "limit": 25,
     }
+    return import_infrastructure_findings(
+        connection, user, ScanFeed.Source.OPENASM, map(normalize_openasm, OpenASM(connection).query_pages(query)),
+    )
+
+
+def sync_cloud_security(connection, user):
+    from .cloud_security import Datadog, aws_findings, normalize_aws, normalize_datadog
+
+    if connection.provider == "aws":
+        return import_infrastructure_findings(connection, user, ScanFeed.Source.AWS, map(normalize_aws, aws_findings(connection)))
+    return import_infrastructure_findings(
+        connection, user, ScanFeed.Source.DATADOG, map(normalize_datadog, Datadog(connection).findings()),
+    )
+
+
+def import_infrastructure_findings(connection, user, source, rows):
     findings = {}
     report_size = 20
-    for row in OpenASM(connection).query_pages(query):
-        finding = normalize_openasm(row)
+    for finding in rows:
         key = finding["unique_id_from_tool"]
         if key not in findings:
             serialized = json.dumps(finding, sort_keys=True)
             report_size += len(serialized) + 1
             if report_size > MAX_REPORT_BYTES:
-                raise IntegrationError("Relatório OpenASM ultrapassa 32 MiB.")
+                raise IntegrationError("O relatório de achados ultrapassa 32 MiB.")
             findings[key] = serialized
     if findings:
         report = ('{"findings":[' + ",".join(findings[key] for key in sorted(findings)) + "]}").encode()
-        feed = openasm_feed(connection)
+        feed = infrastructure_feed(connection, source)
         if feed.enabled:
-            import_report(feed.pk, user, "openasm.json", report)
+            import_report(feed.pk, user, f"{source}.json", report)
     return []

@@ -14,11 +14,11 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from .access import can_configure
 from .alert_models import AlertRule
 from .identity_models import LoginBranding, OktaIdentity
+from .google_chat import validate_webhook
 from .integration_credentials import CREDENTIAL_FIELDS, encryption_configured, write_credentials
-from .integration_sync import SYNC_PROVIDERS
+from .integration_sync import SYNC_PROVIDERS, enqueue_sync
 from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, Membership, Reference, ScanFeed, Squad
 from .providers import integration_origins, origin, validate_connection_options
-from .tasks import synchronize_connections
 
 
 class CompanyAdminSite(AdminSite):
@@ -157,6 +157,9 @@ class ConnectionForm(forms.ModelForm):
         label="Chave secreta", required=False, max_length=8192, widget=forms.PasswordInput,
         help_text="Client Secret do Vanta ou Secret Key do Tenable.",
     )
+    credential_session = forms.CharField(
+        label="Token da sessão AWS", required=False, max_length=8192, widget=forms.PasswordInput,
+    )
     clear_credentials = forms.BooleanField(label="Remover credenciais salvas neste formulário", required=False)
 
     class Meta:
@@ -188,11 +191,14 @@ class ConnectionForm(forms.ModelForm):
         }
         if submitted and cleaned.get("clear_credentials"):
             raise ValidationError("Escolha entre cadastrar novas credenciais ou remover as atuais.")
-        if submitted and submitted != set(fields):
+        required_fields = set(fields) - {"credential_session"}
+        if submitted and (not required_fields.issubset(submitted) or submitted - set(fields)):
             raise ValidationError("Preencha somente o token ou o par de chaves solicitado pelo provedor.")
+        if provider == Connection.Provider.GOOGLECHAT and "credential_token" in submitted:
+            validate_webhook(cleaned["credential_token"])
         if submitted and not encryption_configured():
             raise ValidationError("A chave de criptografia do servidor precisa estar configurada para salvar credenciais.")
-        self.new_credentials = {key: cleaned[field] for field, key in fields.items()} if submitted else {}
+        self.new_credentials = {fields[field]: cleaned[field] for field in submitted}
         return cleaned
 
 
@@ -219,7 +225,10 @@ class ConnectionAdmin(ConfigurationAdmin):
         return "Sem credenciais cadastradas"
 
     def save_model(self, request, obj, form, change):
-        super().save_model(request, obj, form, change)
+        if change:
+            obj.save(update_fields=["name", "enabled", "options"])
+        else:
+            super().save_model(request, obj, form, change)
         if form.cleaned_data.get("clear_credentials"):
             ConnectionCredential.objects.filter(connection=obj).delete()
         elif form.new_credentials:
@@ -232,11 +241,14 @@ class ConnectionAdmin(ConfigurationAdmin):
             self.message_user(request, "Selecione conexões ativas com suporte à sincronização.", messages.WARNING)
             return
         try:
-            synchronize_connections.delay(request.user.pk, ids)
+            queued = enqueue_sync(request.user.pk, ids)
         except OperationalError:
             self.message_user(request, "Fila indisponível. Tente novamente.", messages.ERROR)
             return
-        self.message_user(request, "Sincronização solicitada. Consulte a última execução e o erro na lista.")
+        if queued:
+            self.message_user(request, f"Sincronização solicitada para {len(queued)} conexão(ões).")
+        else:
+            self.message_user(request, "As conexões selecionadas já estão na fila ou em execução.", messages.INFO)
 
 
 class IntegrationOriginForm(forms.ModelForm):
@@ -291,7 +303,8 @@ class SquadAdmin(ConfigurationAdmin):
 
 @admin.register(AlertRule, site=site)
 class AlertRuleAdmin(ConfigurationAdmin):
-    list_display = ("name", "squad", "trigger", "send_email", "chat_provider", "enabled")
+    list_display = ("name", "squad", "trigger", "send_email", "chat_connection", "enabled")
+    exclude = ("chat_provider", "chat_label", "webhook_variable")
     list_filter = ("squad", "trigger", "enabled")
     autocomplete_fields = ("squad",)
     search_fields = ("name",)
