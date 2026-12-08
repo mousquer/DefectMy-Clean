@@ -1,0 +1,39 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Alertar time · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{{ back }}">← {{ asset }}</a></p>
+<h1>Alertar time</h1>
+{% if form %}
+<section class="panel">
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <p><strong>Squad</strong> {{ asset.squad }}</p>
+    {% if preview %}
+      {{ form.chat.as_hidden }}
+      {{ form.email.as_hidden }}
+      {{ form.note.as_hidden }}
+      <input type="hidden" name="confirmation" value="{{ preview.confirmation }}">
+      <h2>Prévia do aviso</h2>
+      <ul>{% for channel, destination in preview.destinations %}<li>{{ channel }} · {{ destination }}</li>{% endfor %}</ul>
+      <p><strong>{{ preview.subject }}</strong></p>
+      <div class="description">{{ preview.message }}</div>
+      <p class="actions"><button name="action" value="confirm">Confirmar envio</button><button name="action" value="edit" class="secondary">Editar aviso</button></p>
+    {% else %}
+      <div class="connection-fields">
+        <div>{{ form.chat.label_tag }} {{ form.chat }} {{ form.chat.errors }}
+          {% if not form.has_chat %}<small class="muted field-help">Em Avisos, associe um destino do Google Chat a uma regra deste squad. A regra pode ficar pausada.</small>{% endif %}
+        </div>
+        <div>{{ form.email }} {{ form.email.label_tag }} {{ form.email.errors }}
+          {% if not form.email_addresses %}<small class="muted field-help">O e-mail precisa estar habilitado e o squad precisa ter responsáveis com e-mail cadastrado.</small>{% endif %}
+        </div>
+        <div>{{ form.note.label_tag }} {{ form.note }} {{ form.note.errors }}</div>
+      </div>
+      {% if form.has_chat or form.email_addresses %}<button name="action" value="preview">Ver prévia</button>{% endif %}
+    {% endif %}
+  </form>
+</section>
+{% else %}
+<p>Associe este ativo a um squad para escolher os destinatários.</p>
+{% endif %}
+{% endblock %}

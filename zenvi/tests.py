@@ -540,6 +540,114 @@ class DashboardTests(TestCase):
         self.assertEqual(pipelines.call_args.kwargs["params"]["ref"], "main")
         self.assertEqual(jobs.call_args_list[1].args, ("/api/v4/projects/42/pipelines/20/jobs",))
 
+    @override_settings(
+        ZENVI_ALERTS_ENABLED=True, ZENVI_SMTP_CONFIGURED=True, ZENVI_ALERT_FROM="alerts@example.test",
+    )
+    def test_manual_alert_previews_confirms_once_and_records_both_channels(self):
+        self.lead.email = "team@example.test"
+        self.lead.save(update_fields=["email"])
+        self.group_a.alert_owners.add(self.lead)
+        chat = Connection.objects.create(name="chat-equipe", provider="googlechat")
+        other = Connection.objects.create(name="chat-outro", provider="googlechat")
+        AlertRule.objects.create(
+            name="Destino da equipe", squad=self.group_a, trigger=AlertRule.Trigger.SLA_DUE, chat_connection=chat,
+        )
+        AlertRule.objects.create(
+            name="Outro destino", squad=self.group_b, trigger=AlertRule.Trigger.SLA_DUE, chat_connection=other,
+        )
+        self.client.force_login(self.admin)
+        url = reverse("zenvi:alert_asset", args=[self.asset_a.pk])
+        self.assertContains(self.client.get(reverse("zenvi:inventory")), url)
+        form = self.client.get(url)
+        self.assertContains(form, chat.name)
+        self.assertNotContains(form, other.name)
+        data = {"chat": chat.pk, "email": "true", "note": "Revisar esta dependência\r\nEnviar retorno ao squad"}
+        self.assertContains(self.client.post(url, {**data, "chat": other.pk, "action": "preview"}), "valid choice")
+        with patch("zenvi.tasks.send_manual_alert.delay") as enqueue:
+            preview = self.client.post(url, {**data, "action": "preview"})
+            self.assertNotContains(preview, "Escolha pelo menos um canal")
+            self.assertContains(preview, "team@example.test")
+            self.assertContains(preview, "Confirmar envio")
+            self.assertFalse(AlertDelivery.objects.exists())
+            enqueue.assert_not_called()
+            confirmed = {
+                **data, "note": data["note"].replace("\r\n", "\n"),
+                "action": "confirm", "confirmation": preview.context["preview"]["confirmation"],
+            }
+            modified = self.client.post(url, {**confirmed, "note": "Outra mensagem"})
+            self.assertContains(modified, "Gere uma nova prévia")
+            self.assertFalse(AlertDelivery.objects.exists())
+            edited = self.client.post(url, {**confirmed, "action": "edit"})
+            self.assertNotContains(edited, "Confirmar envio")
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertRedirects(self.client.post(url, confirmed), reverse("zenvi:alert_rules"))
+                self.assertRedirects(self.client.post(url, confirmed), reverse("zenvi:alert_rules"))
+            enqueue.assert_called_once()
+            args = enqueue.call_args.args
+        deliveries = AlertDelivery.objects.filter(event=AlertDelivery.MANUAL, status=AlertDelivery.Status.QUEUED)
+        self.assertEqual(deliveries.count(), 2)
+        for item in deliveries:
+            self.assertEqual(item.requested_by, self.admin)
+            self.assertEqual(item.asset, self.asset_a)
+            self.assertIsNone(item.finding)
+        from .manual_alerts import send_queued_alert
+
+        with patch("zenvi.manual_alerts.send_to_channel", return_value=(AlertDelivery.Status.SENT, "")) as send:
+            send_queued_alert(*args)
+            send_queued_alert(*args)
+        self.assertEqual(send.call_count, 2)
+        saved = AlertDelivery.objects.get(event=AlertDelivery.MANUAL, channel=AlertDelivery.Channel.EMAIL)
+        self.assertIsNotNone(saved.sent_at)
+        self.assertContains(self.client.get(reverse("zenvi:alert_rules")), "Solicitado por")
+        self.client.force_login(self.lead)
+        calendar = self.client.get(reverse("zenvi:calendar"), {"tipo": "sent"})
+        self.assertContains(calendar, f"AV-{saved.pk}")
+        self.assertNotContains(calendar, "team@example.test")
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_manual_finding_alert_supports_infrastructure_and_keeps_preview_read_only(self):
+        aws = Connection.objects.create(name="aws-demo", provider="aws")
+        self.asset_a.kind = Asset.Kind.NETWORK
+        self.asset_a.connection = aws
+        self.asset_a.save(update_fields=["kind", "connection"])
+        chat = Connection.objects.create(name="chat-infra", provider="googlechat")
+        rule = AlertRule.objects.create(
+            name="Canal de infra", squad=self.group_a, trigger=AlertRule.Trigger.FINDING, chat_connection=chat,
+        )
+        reference = Reference.objects.create(
+            finding=self.finding_a, kind=Reference.Kind.VANTA, title="Risco vinculado",
+        )
+        self.client.force_login(self.owner)
+        finding = reverse("zenvi:finding", args=[reference.finding_id])
+        url = reverse("zenvi:alert_finding", args=[reference.finding_id])
+        self.assertContains(self.client.get(finding), url)
+        notice = {"chat": chat.pk, "action": "preview"}
+        preview = self.client.post(url, notice)
+        self.assertContains(preview, self.finding_a.title)
+        self.assertContains(preview, finding)
+        with patch("zenvi.tasks.send_manual_alert.delay") as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.post(url, {
+                    **notice, "action": "confirm", "confirmation": preview.context["preview"]["confirmation"],
+                }).status_code, 302)
+            args = enqueue.call_args.args
+        alert = AlertDelivery.objects.get(event=AlertDelivery.MANUAL)
+        self.assertEqual(alert.finding, self.finding_a)
+        rule.delete()
+        from .manual_alerts import send_queued_alert
+
+        with patch("zenvi.manual_alerts.send_to_channel") as send:
+            send_queued_alert(*args)
+            send.assert_not_called()
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, AlertDelivery.Status.FAILED)
+        self.client.force_login(self.owner)
+        session = self.client.session
+        session[PREVIEW_SESSION_KEY] = self.admin.membership.pk
+        session.save()
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, notice).status_code, 403)
+
     @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
     def test_google_chat_credentials_are_masked_and_rule_can_select_a_destination(self):
         self.client.force_login(self.admin)

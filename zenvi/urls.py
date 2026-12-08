@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import calendar_views, connection_views, repository_views, squad_views, view_as, views
+from . import calendar_views, connection_views, manual_alert_views, repository_views, squad_views, view_as, views
 
 app_name = "zenvi"
 urlpatterns = [
@@ -28,6 +28,8 @@ urlpatterns = [
     path("avisos/<int:rule_id>/editar/", calendar_views.alert_rule_edit, name="alert_rule_edit"),
     path("avisos/<int:rule_id>/previa/", calendar_views.alert_preview, name="alert_preview"),
     path("repositorios/", views.inventory, name="inventory"),
+    path("ativos/<int:asset_id>/alertar/", manual_alert_views.alert_team, name="alert_asset"),
+    path("vulnerabilidades/<int:finding_id>/alertar/", manual_alert_views.alert_team, name="alert_finding"),
     path("repositorios/busca/", repository_views.code_search_view, name="code_search"),
     path("repositorios/vazamentos/", repository_views.leaks, name="leaks"),
     path("vulnerabilidades/<int:finding_id>/", views.finding_detail, name="finding"),

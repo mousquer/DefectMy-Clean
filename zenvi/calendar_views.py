@@ -83,6 +83,11 @@ def events_for(user, start, end, squad, kinds):
         if "simulated" in kinds:
             statuses.append(AlertDelivery.Status.SIMULATED)
         delivery_scope = Q(finding_id__in=scope.values("pk"))
+        if role_of(user) != Role.SRE:
+            assets = scoped_assets(user)
+            if squad:
+                assets = assets.filter(squad=squad)
+            delivery_scope |= Q(event=AlertDelivery.MANUAL, finding_key=0, asset_id__in=assets.values("pk"))
         if can_configure(user):
             orphan = Q(finding_id__isnull=True)
             if squad:
@@ -100,7 +105,9 @@ def events_for(user, start, end, squad, kinds):
                 "date": timestamp.date(),
                 "kind": "sent" if delivery.status == AlertDelivery.Status.SENT else "simulated",
                 "title": f"{delivery.get_event_display()} · {delivery.finding_title}",
-                "url": reverse("zenvi:finding", args=[delivery.finding_id]) if delivery.finding_id else "",
+                "url": reverse("zenvi:finding", args=[delivery.finding_id]) if delivery.finding_id else (
+                    f"{reverse('zenvi:dashboard')}?asset={delivery.asset_id}" if delivery.asset_id else ""
+                ),
                 "details": details,
             }
     if "plan" in kinds:
@@ -308,7 +315,7 @@ def alert_rule_edit(request, rule_id=None):
 @require_GET
 def alert_rules(request):
     require_configuration(request.user)
-    query = AlertDelivery.objects.select_related("rule")
+    query = AlertDelivery.objects.select_related("rule", "requested_by")
     page = Paginator(query, 30).get_page(request.GET.get("page"))
     return render(request, "zenvi/alert_rules.html", {
         **company_context(request), "rules": AlertRule.objects.select_related("squad", "chat_connection"),

@@ -14,7 +14,7 @@
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Cobertura SCA</th><th>Última importação</th></tr></thead>
+      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Cobertura SCA</th><th>Última importação</th>{% if configure and not request.zenvi_preview %}<th>Avisos</th>{% endif %}</tr></thead>
       <tbody>
       {% for asset in page %}
       <tr>
@@ -52,8 +52,9 @@
           {% endif %}
         </td>
         <td>{{ asset.last_import|date:"d/m/Y H:i"|default:"—" }}</td>
+        {% if configure and not request.zenvi_preview %}<td><a href="{% url 'zenvi:alert_asset' asset.pk %}">Alertar time</a></td>{% endif %}
       </tr>
-      {% empty %}<tr><td colspan="11">Nenhum repositório disponível.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="{% if configure and not request.zenvi_preview %}12{% else %}11{% endif %}">Nenhum repositório disponível.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

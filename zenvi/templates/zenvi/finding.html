@@ -3,7 +3,10 @@
 {% block content %}
 <p class="muted">{{ row.asset }}</p>
 <h1 class="wrap">{{ row.title }}</h1>
-{% if owner and not is_secret_report %}<p><a href="{% url 'view_finding' finding.id %}">Abrir triagem no DefectDojo</a></p>{% endif %}
+<p class="actions">
+  {% if configure and not request.zenvi_preview %}<a class="button secondary" href="{% url 'zenvi:alert_finding' finding.pk %}">Alertar time</a>{% endif %}
+  {% if owner and not is_secret_report %}<a href="{% url 'view_finding' finding.id %}">Abrir triagem no DefectDojo</a>{% endif %}
+</p>
 <section class="panel">
   <dl class="facts">
   {% for label, value in facts %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}

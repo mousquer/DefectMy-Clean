@@ -9,6 +9,13 @@ def send_sla_alerts(**_task_context):
     run_alerts(max_sends=30)
 
 
+@shared_task(name="zenvi.tasks.send_manual_alert", ignore_result=True, soft_time_limit=540, time_limit=570)
+def send_manual_alert(request_id, squad_id, subject, message, **_task_context):
+    from .manual_alerts import send_queued_alert
+
+    send_queued_alert(request_id, squad_id, subject, message)
+
+
 @shared_task(
     name="zenvi.tasks.synchronize_connections", ignore_result=True,
     soft_time_limit=780, time_limit=810,

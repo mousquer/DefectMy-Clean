@@ -153,12 +153,19 @@ def preview_notices(rule, today, *, limit=30):
 
 
 def send_notice(notice):
-    if notice.channel == CHANNEL.EMAIL:
+    return send_to_channel(
+        notice.channel, notice.destination, notice.subject, notice.message,
+        chat_connection_id=notice.rule.chat_connection_id,
+    )
+
+
+def send_to_channel(channel, destination, subject, message, *, chat_connection_id=None):
+    if channel == CHANNEL.EMAIL:
         if not settings.ZENVI_ALERT_FROM or not settings.ZENVI_SMTP_CONFIGURED:
             return STATUS.FAILED, "Remetente ou SMTP não configurado."
         try:
             email = EmailMessage(
-                notice.subject, notice.message, settings.ZENVI_ALERT_FROM, [notice.destination],
+                subject, message, settings.ZENVI_ALERT_FROM, [destination],
                 connection=get_connection(timeout=15),
             )
             if email.send() != 1:
@@ -169,14 +176,14 @@ def send_notice(notice):
             return STATUS.UNKNOWN, "O serviço de e-mail não confirmou a aceitação."
         return STATUS.SENT, ""
 
-    if notice.channel != CHANNEL.GOOGLECHAT:
+    if channel != CHANNEL.GOOGLECHAT:
         return STATUS.FAILED, "Canal de chat desativado."
-    destination = Connection.objects.filter(
-        pk=notice.rule.chat_connection_id, enabled=True, provider=Connection.Provider.GOOGLECHAT,
+    connection = Connection.objects.filter(
+        pk=chat_connection_id, enabled=True, provider=Connection.Provider.GOOGLECHAT,
     ).select_related("web_credentials").first()
-    if destination is None:
+    if connection is None:
         return STATUS.FAILED, "O destino do Google Chat está desativado."
-    return post_notice(destination, notice.subject, notice.message)
+    return post_notice(connection, subject, message)
 
 
 def deliver(notice, *, retry_failed=False):
@@ -202,9 +209,13 @@ def deliver(notice, *, retry_failed=False):
 
 def run_alerts(*, rule_id=None, retry_failed=False, max_sends=100):
     today = timezone.localdate()
-    AlertDelivery.objects.filter(
-        status=STATUS.SENDING, created_at__lt=timezone.now() - timedelta(minutes=20),
-    ).update(status=STATUS.UNKNOWN, detail="O processo terminou sem confirmação do provedor.")
+    delayed = AlertDelivery.objects.filter(created_at__lt=timezone.now() - timedelta(minutes=20))
+    delayed.filter(status=STATUS.SENDING).update(
+        status=STATUS.UNKNOWN, detail="O processo terminou sem confirmação do provedor.",
+    )
+    delayed.filter(status=STATUS.QUEUED).update(
+        status=STATUS.FAILED, detail="O worker não iniciou a entrega no prazo.",
+    )
     rules = AlertRule.objects.filter(enabled=True).select_related("squad", "chat_connection")
     if not settings.ZENVI_ALERTS_ENABLED:
         rules = rules.filter(chat_connection__provider=Connection.Provider.GOOGLECHAT, chat_connection__enabled=True)

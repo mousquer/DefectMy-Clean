@@ -122,6 +122,8 @@ class AlertRule(models.Model):
 
 
 class AlertDelivery(models.Model):
+    MANUAL = "manual"
+
     class Channel(models.TextChoices):
         EMAIL = "email", "E-mail"
         GOOGLECHAT = "googlechat", "Google Chat"
@@ -129,16 +131,20 @@ class AlertDelivery(models.Model):
         TEAMS = "teams", "Microsoft Teams"
 
     class Status(models.TextChoices):
+        QUEUED = "queued", "Na fila"
         SENDING = "sending", "Envio iniciado"
         SENT = "sent", "Aceito pelo provedor"
         FAILED = "failed", "Falha"
         UNKNOWN = "unknown", "Sem confirmação"
         SIMULATED = "simulated", "Simulado"
 
-    rule = models.ForeignKey(AlertRule, on_delete=models.PROTECT)
+    rule = models.ForeignKey(AlertRule, null=True, on_delete=models.PROTECT)
+    asset = models.ForeignKey("zenvi.Asset", null=True, on_delete=models.SET_NULL)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    request_id = models.UUIDField(null=True, editable=False)
     finding = models.ForeignKey("dojo.Finding", null=True, on_delete=models.SET_NULL, related_name="zenvi_deliveries")
     finding_key = models.PositiveBigIntegerField()
-    event = models.CharField(max_length=12, choices=AlertRule.Trigger.choices)
+    event = models.CharField(max_length=12, choices=[*AlertRule.Trigger.choices, (MANUAL, "Aviso manual")])
     occurrence = models.DateField()
     channel = models.CharField(max_length=10, choices=Channel.choices)
     destination_key = models.CharField(max_length=254)
@@ -155,6 +161,10 @@ class AlertDelivery(models.Model):
             models.UniqueConstraint(
                 fields=("rule", "finding_key", "event", "occurrence", "channel", "destination_key"),
                 name="zenvi_unique_alert_delivery",
+            ),
+            models.UniqueConstraint(
+                fields=("request_id", "channel", "destination_key"),
+                name="zenvi_unique_manual_delivery",
             ),
         ]
         indexes = [models.Index(fields=("sent_at", "status"), name="zenvi_delivery_sent")]

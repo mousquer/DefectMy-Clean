@@ -114,6 +114,12 @@ Na aba **Calendário**, filtre por mês, dia, squad e evento. Os prazos vêm do 
 4. Edite o assunto e o corpo da mensagem. As variáveis disponíveis são `{nome}`, `{email}`, `{squad}`, `{ativo}`, `{achado}`, `{severidade}`, `{cves}`, `{prazo}`, `{dias}`, `{evento}` e `{link}`. Nos e-mails, nome e endereço são preenchidos por destinatário. No chat, o texto inclui os nomes e omite os endereços.
 5. Use **Prévia dos avisos** para conferir os achados elegíveis e o texto. A prévia pode ser usada com a regra pausada e não efetua envios.
 
+### Aviso manual
+
+Super Admin e Admin podem usar **Alertar time** na lista de **Repositórios** ou na página de um achado, inclusive de infraestrutura. O ativo precisa pertencer a um squad. Selecione um espaço do Google Chat, e-mail aos responsáveis, ou ambos. Escreva a mensagem, revise a prévia e confirme o envio. O histórico em **Avisos** mostra quem solicitou a mensagem e o resultado. O horário das entregas aceitas aparece no calendário.
+
+O Google Chat oferece os espaços ativos associados ao squad em **Avisos**, inclusive os de regras pausadas. Para e-mail, habilite o SMTP e cadastre os responsáveis com os endereços no squad. O aviso inclui um link para o ativo ou achado. Para um risco do Vanta, abra o achado vinculado e envie por ali.
+
 ### Envio e histórico
 
 Com o worker e o Celery Beat em execução, as regras ativas com destino do Google Chat são avaliadas a cada dez minutos. O webhook fica criptografado na conexão e pertence ao espaço ou à conversa em que foi criado. Na conexão salva, use **Enviar mensagem de teste** para confirmar a entrega com uma mensagem fixa. Os nomes usados nas mensagens vêm dos responsáveis cadastrados no painel. Em **Avisos**, o histórico registra o evento, o destino e o estado. Quando o Google Chat aceita a mensagem, o horário aparece no calendário.
