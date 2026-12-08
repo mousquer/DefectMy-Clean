@@ -12,7 +12,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .models import Asset, Reference, ScanFeed
+from .models import Asset, Reference, ScanFeed, Squad
 from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
 
 
@@ -69,7 +69,7 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
 
 
 @transaction.atomic
-def update_repository(connection, repository_id, metadata):
+def update_repository(connection, repository_id, metadata, *, squad_id=None):
     from dojo.models import Product, Product_Type
 
     identifier = {f"{connection.provider}_id": repository_id}
@@ -85,6 +85,9 @@ def update_repository(connection, repository_id, metadata):
         asset = Asset(product=product, connection=connection, **identifier)
     for field, value in metadata.items():
         setattr(asset, field, value)
+    if connection.provider == "gitlab" and (asset.squad_id is None or asset.squad_automatic):
+        asset.squad_id = squad_id
+        asset.squad_automatic = squad_id is not None
     asset.synced_at = timezone.now()
     asset.discoverable = True
     asset.save()
@@ -126,7 +129,13 @@ def sync_gitlab(connection, user):
     client = GitLab(connection)
     seen = set()
     failures = []
-    templates = connection.options.get("reports", [])
+    templates = {report["name"]: report for report in connection.options.get("reports", [])}
+    squads = sorted(
+        ((f"{group.casefold()}/", squad_id) for group, squad_id in Squad.objects.filter(
+            gitlab_connection=connection,
+        ).exclude(gitlab_group="").values_list("gitlab_group", "pk")),
+        key=lambda item: -len(item[0]),
+    )
     for project in gitlab_projects(client, connection.options, failures):
         try:
             identifier = int(project["id"])
@@ -146,24 +155,42 @@ def sync_gitlab(connection, user):
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
             yield f"Projeto {path}: metadados incompletos. {safe_message(exc)}"
         try:
-            asset = update_repository(connection, identifier, metadata)
-            feeds = list(ScanFeed.objects.filter(asset=asset, enabled=True, source=ScanFeed.Source.GITLAB))
-            if not (feeds or templates) or not asset.default_branch:
+            squad_id = next((squad_id for prefix, squad_id in squads if path.casefold().startswith(prefix)), None)
+            asset = update_repository(connection, identifier, metadata, squad_id=squad_id)
+            asset_feeds = ScanFeed.objects.filter(asset=asset, source=ScanFeed.Source.GITLAB)
+            existing = {feed.name: feed for feed in asset_feeds}
+            feeds = []
+            for feed in existing.values():
+                if not feed.enabled:
+                    continue
+                if feed.managed_by_connection:
+                    template = templates.get(feed.name)
+                    if not template:
+                        continue
+                    if (feed.external_id, feed.artifact_path) != (template["job"], template["path"]):
+                        feed.external_id = template["job"]
+                        feed.artifact_path = template["path"]
+                        feed.last_job_id = None
+                        feed.save(update_fields=["external_id", "artifact_path", "last_job_id"])
+                feeds.append(feed)
+            wanted = {feed.external_id for feed in feeds}
+            wanted.update(template["job"] for name, template in templates.items() if name not in existing)
+            if not wanted or not asset.default_branch:
                 continue
-            jobs = client.latest_jobs(asset)
+            jobs = client.latest_jobs(asset, wanted)
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
             Asset.objects.filter(connection=connection, gitlab_id=identifier).exclude(
                 gitlab_path=path,
             ).update(discoverable=False)
             yield f"Projeto {path}: {safe_message(exc)}"
             continue
-        existing = set(ScanFeed.objects.filter(asset=asset).values_list("name", flat=True))
-        for template in templates:
-            if template["job"] not in jobs or template["name"] in existing:
+        for name, template in templates.items():
+            if template["job"] not in jobs or name in existing:
                 continue
             feed, created = ScanFeed.objects.get_or_create(
-                asset=asset, name=template["name"],
+                asset=asset, name=name,
                 defaults={
+                    "connection": connection, "managed_by_connection": True,
                     "source": ScanFeed.Source.GITLAB, "category": template["category"],
                     "scan_type": template["parser"], "external_id": template["job"],
                     "artifact_path": template["path"],
@@ -175,7 +202,7 @@ def sync_gitlab(connection, user):
             try:
                 job = jobs.get(feed.external_id)
                 if not job:
-                    raise IntegrationError("Job ausente na última pipeline bem-sucedida.")
+                    raise IntegrationError("Job ausente nas últimas cinco pipelines bem-sucedidas.")
                 if feed.last_job_id and job["id"] <= feed.last_job_id:
                     continue
                 report = client.artifact(asset, job["id"], feed.artifact_path)

@@ -2,6 +2,7 @@
 {% block title %}Repositórios · {{ security_app_name }}{% endblock %}
 {% block content %}
 <h1>Repositórios</h1>
+<p class="muted">O contador mostra achados abertos. A coluna de SCA indica se um relatório de dependências foi importado.</p>
 <p class="actions"><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
 <section class="panel">
   <form method="get" class="actions">
@@ -13,7 +14,7 @@
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Última importação</th></tr></thead>
+      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Cobertura SCA</th><th>Última importação</th></tr></thead>
       <tbody>
       {% for asset in page %}
       <tr>
@@ -34,11 +35,25 @@
         <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
         <td>{{ asset.languages.keys|join:", "|default:"—" }}</td>
-        <td>{% if asset.commit_url %}<a href="{{ asset.commit_url }}">{{ asset.commit_sha|slice:":8" }}</a><br>{% endif %}{{ asset.commit_at|date:"d/m/Y H:i"|default:"—" }}</td>
+        <td>{% if asset.commit_url %}<a href="{{ asset.commit_url }}">{{ asset.commit_sha|slice:":8" }}</a><br>{% endif %}{{ asset.commit_at|date:"d/m/Y H:i"|default:"—" }}{% if asset.commit_author %}<br><span class="muted">{{ asset.commit_author }}</span>{% endif %}</td>
         <td>{% if asset.mr_url %}<a href="{{ asset.mr_url }}">{{ asset.mr_at|date:"d/m/Y H:i" }}</a>{% else %}{{ asset.mr_at|date:"d/m/Y H:i"|default:"—" }}{% endif %}</td>
+        <td>
+          {% if asset.last_sca or asset.has_imported_sca %}
+            <strong>Relatório importado</strong>{% if asset.last_sca %}<br>{{ asset.last_sca|date:"d/m/Y H:i" }}{% endif %}
+            {% if asset.last_sca_commit and asset.commit_sha and asset.last_sca_commit != asset.commit_sha %}
+              <br><span class="high">Relatório de outro commit</span>
+            {% elif not asset.last_sca_commit and asset.commit_sha %}
+              <br><span class="muted">Commit do relatório não informado</span>
+            {% endif %}
+          {% elif asset.has_sca_source %}
+            <span class="high">Aguardando relatório</span>
+          {% else %}
+            <span class="muted">Sem relatório SCA</span>
+          {% endif %}
+        </td>
         <td>{{ asset.last_import|date:"d/m/Y H:i"|default:"—" }}</td>
       </tr>
-      {% empty %}<tr><td colspan="10">Nenhum repositório disponível.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="11">Nenhum repositório disponível.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from openpyxl import Workbook, load_workbook
 from PIL import Image
 
-from dojo.models import Development_Environment, Engagement, Finding, Product, Product_Type, Test, Test_Type
+from dojo.models import Development_Environment, Engagement, Finding, Product, Product_Type, Test, Test_Import, Test_Type
 
 from dojo.vulnerability.queries import finding_vulnerability_id_strings
 
@@ -34,6 +34,7 @@ from .integration_sync import sync_selected
 from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, Membership, Reference, ScanFeed, Squad
 from .okta import SESSION_IDENTITY_KEY
 from .openasm import OpenASM
+from .provisioning import resolve_okta_identity
 from .providers import GitLab, IntegrationError, secret, validate_connection_options
 from .sync import import_report, normalize_was, sync_cloud_security, sync_github, sync_gitlab, sync_openasm
 from .tasks import send_sla_alerts, synchronize_connections
@@ -283,6 +284,16 @@ class DashboardTests(TestCase):
         response = self.client.post(add, {**data, "credential_token": "synthetic-gitlab-token"})
         self.assertEqual(response.status_code, 302)
         saved = Connection.objects.get(name="gitlab-form")
+        edit_url = reverse("zenvi:connection_edit", args=[saved.pk])
+        sca_fields = {"sca_job": "dependency-scanning", "sca_artifact": "reports/deps.json"}
+        self.assertContains(self.client.post(edit_url, {**data, "sca_job": sca_fields["sca_job"]}), "Preencha o job")
+        self.assertEqual(self.client.post(edit_url, {**data, **sca_fields}).status_code, 302)
+        saved.refresh_from_db()
+        self.assertEqual(saved.options["reports"], [{
+            "name": "gitlab-sca", "job": "dependency-scanning", "path": "reports/deps.json",
+            "parser": "GitLab Dependency Scanning Report", "category": "sca",
+        }])
+        self.assertContains(self.client.get(edit_url), "reports/deps.json")
         self.assertEqual(saved.options["groups"], ["org/equipe"])
         self.assertEqual(saved.options["projects"], ["org/equipe/subgrupo/repositorio", "org/equipe/outro"])
         asm = reverse("zenvi:connection_add", args=["openasm"])
@@ -422,7 +433,9 @@ class DashboardTests(TestCase):
     def test_inventory_uses_a_short_name_count_and_search_action(self):
         self.asset_a.gitlab_id = 773
         self.asset_a.web_url = "https://gitlab.com/org/equipe/a"
-        self.asset_a.save(update_fields=["gitlab_id", "web_url"])
+        self.asset_a.commit_sha = "current"
+        self.asset_a.commit_author = "Autor de teste"
+        self.asset_a.save(update_fields=["gitlab_id", "web_url", "commit_sha", "commit_author"])
         self.client.force_login(self.lead)
         url = reverse("zenvi:inventory")
         response = self.client.get(url)
@@ -430,10 +443,102 @@ class DashboardTests(TestCase):
         self.assertContains(response, "1 vulnerabilidade aberta em a")
         self.assertContains(response, "Buscar em a")
         self.assertNotContains(response, "Buscar neste repositório")
+        self.assertContains(response, "Autor de teste")
+        self.assertContains(response, "Sem relatório SCA")
+        ScanFeed.objects.create(
+            asset=self.asset_a, name="deps", source=ScanFeed.Source.GITLAB, category=ScanFeed.Category.SCA,
+            scan_type="GitLab Dependency Scanning Report",
+        )
+        self.assertContains(self.client.get(url), "Aguardando relatório")
+        Test_Import.objects.create(test=self.finding_a.test, type=Test_Import.IMPORT_TYPE, commit_hash="previous")
+        self.assertContains(self.client.get(url), "Relatório de outro commit")
         Finding.objects.filter(pk=self.finding_a.pk).update(active=False)
         response = self.client.get(url)
         self.assertContains(response, 'class="finding-count count-empty"')
         self.assertContains(response, "0 vulnerabilidades abertas em a")
+
+    def test_squad_roster_and_scope_are_managed_by_the_super_admin(self):
+        url = reverse("zenvi:squad_add")
+        listing = reverse("zenvi:squads")
+        self.client.force_login(self.dev)
+        self.assertEqual(self.client.get(listing).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(listing), "Squad A")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.owner)
+        data = {
+            "name": "Plataforma", "tech_lead": self.lead.pk, "product_manager": self.dev.pk,
+            "product_owner": self.admin.pk, "coordinator": self.sre.pk, "manager": self.manager.pk,
+            "gitlab_connection": self.asset_a.connection_id, "gitlab_group": "org/platform",
+            "okta_group": "security-platform",
+        }
+        self.assertRedirects(self.client.post(url, data), listing)
+        squad = Squad.objects.get(name="Plataforma")
+        self.assertEqual(squad.tech_lead, self.lead)
+        self.assertEqual(squad.product_manager, self.dev)
+        self.assertEqual(squad.product_owner, self.admin)
+        self.assertEqual(squad.coordinator, self.sre)
+        self.assertEqual(squad.manager, self.manager)
+        self.assertEqual(self.dev.membership.role, Membership.Role.DEV)
+        self.assertContains(self.client.get(listing), "org/platform")
+        self.assertContains(self.client.get(listing), "security-platform")
+        self.assertContains(self.client.post(url, {**data, "name": "Duplicado"}), "Este grupo")
+
+    def test_okta_group_provisions_a_scoped_developer_without_linking_by_email(self):
+        self.group_a.okta_group = "security-team-a"
+        self.group_a.save(update_fields=["okta_group"])
+        existing = get_user_model().objects.create_user("existing", email="sample@example.test")
+        issuer = "https://identity.example.test/oauth2/default"
+        claims = {"sub": "member", "email": existing.email, "email_verified": True, "given_name": "Pessoa"}
+        self.assertIsNone(resolve_okta_identity(issuer, {**claims, "groups": ["unknown"]}))
+        identity = resolve_okta_identity(issuer, {**claims, "groups": ["security-team-a", "unknown"]})
+        self.assertNotEqual(identity.user_id, existing.pk)
+        self.assertFalse(identity.user.has_usable_password())
+        access = identity.user.membership
+        self.assertEqual(access.role, Membership.Role.DEV)
+        self.assertEqual(list(access.squads.all()), [self.group_a])
+        self.assertEqual(resolve_okta_identity(issuer, {**claims, "groups": ["security-team-a"]}), identity)
+        self.assertIsNone(resolve_okta_identity(issuer, {**claims, "groups": []}))
+        self.assertFalse(access.squads.exists())
+
+    def test_auto_association_uses_the_most_specific_group_and_preserves_manual_assets(self):
+        connection = self.asset_a.connection
+        connection.options = {"groups": ["org"]}
+        for squad, path in ((self.group_a, "org"), (self.group_b, "org/equipe")):
+            squad.gitlab_group = path
+            squad.gitlab_connection = connection
+            squad.save()
+        self.asset_a.gitlab_id = 11
+        self.asset_a.save(update_fields=["gitlab_id"])
+        projects = [
+            {"id": 11, "path_with_namespace": self.asset_a.gitlab_path},
+            {"id": 22, "path_with_namespace": "org/equipe/novo"},
+            {"id": 33, "path_with_namespace": "org/equipe-extra/novo"},
+        ]
+        with patch("zenvi.sync.GitLab") as adapter:
+            adapter.return_value.pages.side_effect = lambda *args, **kwargs: iter(projects)
+            adapter.return_value.project_metadata.return_value = {"commit_author": "Autor de teste"}
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+        self.asset_a.refresh_from_db()
+        self.assertEqual(self.asset_a.squad, self.group_a)
+        self.assertFalse(self.asset_a.squad_automatic)
+        nested = Asset.objects.get(connection=connection, gitlab_id=22)
+        self.assertEqual(nested.squad, self.group_b)
+        self.assertTrue(nested.squad_automatic)
+        self.assertEqual(nested.commit_author, "Autor de teste")
+        self.assertEqual(Asset.objects.get(connection=connection, gitlab_id=33).squad, self.group_a)
+
+    def test_gitlab_jobs_can_use_an_earlier_successful_pipeline(self):
+        gitlab = GitLab.__new__(GitLab)
+        older_job = {"id": 103, "name": "dependency-scanning"}
+        with (
+            patch.object(gitlab, "json", return_value=([{"id": 30}, {"id": 20}], {})) as pipelines,
+            patch.object(gitlab, "pages", side_effect=[[{"id": 210, "name": "build"}], [older_job]]) as jobs,
+        ):
+            result = gitlab.latest_jobs(SimpleNamespace(gitlab_id=42, default_branch="main"), {"dependency-scanning"})
+        self.assertEqual(result, {"dependency-scanning": older_job})
+        self.assertEqual(pipelines.call_args.kwargs["params"]["ref"], "main")
+        self.assertEqual(jobs.call_args_list[1].args, ("/api/v4/projects/42/pipelines/20/jobs",))
 
     @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
     def test_google_chat_credentials_are_masked_and_rule_can_select_a_destination(self):
@@ -930,10 +1035,15 @@ class DashboardTests(TestCase):
             return {"id_token": jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": public_key["kid"]})}
 
         with patch("zenvi.okta.fetch_json", side_effect=provider):
-            def request_token(subject, *, nonce_override=None, audience="client-zenvi"):
+            def request_token(subject, *, nonce_override=None, audience="client-zenvi", groups=None):
+                claims.pop("groups", None)
+                if groups is not None:
+                    claims["groups"] = groups
                 start = self.client.get(reverse("zenvi-okta-start"), {"next": "//evil.example"})
                 redirect_args = parse_qs(urlsplit(start.url).query)
                 self.assertEqual(redirect_args["code_challenge_method"], ["S256"])
+                expected = "openid profile email groups" if groups is not None else "openid"
+                self.assertEqual(redirect_args["scope"], [expected])
                 now = int(timezone.now().timestamp())
                 claims.update({
                     "sub": subject, "iss": issuer, "aud": audience, "iat": now, "exp": now + 300,
@@ -951,6 +1061,17 @@ class DashboardTests(TestCase):
             self.assertEqual(self.client.get(reverse("change_password")).status_code, 403)
             identity.delete()
             self.assertEqual(self.client.get(reverse("zenvi:dashboard")).status_code, 302)
+
+            self.group_a.okta_group = "security-team-a"
+            self.group_a.save(update_fields=["okta_group"])
+            self.assertRedirects(request_token("new-user", groups=["security-team-a"]), reverse("zenvi:dashboard"))
+            managed = OktaIdentity.objects.get(issuer=issuer, subject="new-user")
+            self.assertTrue(managed.managed_by_okta)
+            self.assertLessEqual(self.client.session.get_expiry_age(), 3600)
+            self.assertContains(self.client.get(reverse("zenvi:finding", args=[self.finding_a.pk])), self.finding_a.title)
+            self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_b.pk])).status_code, 404)
+            self.client.logout()
+            self.assertEqual(request_token("new-user", groups=[]).status_code, 403)
 
     def test_code_search_respects_repository_scope_and_masks_snippets(self):
         Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_id=101)

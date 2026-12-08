@@ -1,11 +1,14 @@
 from django.urls import path
 
-from . import calendar_views, connection_views, repository_views, view_as, views
+from . import calendar_views, connection_views, repository_views, squad_views, view_as, views
 
 app_name = "zenvi"
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
     path("conexoes/", connection_views.connections, name="connections"),
+    path("equipes/", squad_views.squads, name="squads"),
+    path("equipes/nova/", squad_views.squad_edit, name="squad_add"),
+    path("equipes/<int:squad_id>/editar/", squad_views.squad_edit, name="squad_edit"),
     path("conexoes/status/", connection_views.connection_status, name="connection_status"),
     path("conexoes/nova/<slug:provider>/", connection_views.connection_edit, name="connection_add"),
     path("conexoes/<int:connection_id>/", connection_views.connection_edit, name="connection_edit"),

@@ -27,6 +27,8 @@ class OktaIdentity(models.Model):
         help_text="Use o sub emitido pelo Okta para a integração OIDC.",
     )
 
+    managed_by_okta = models.BooleanField("Provisionada pelo grupo Okta", default=False)
+
     class Meta:
         verbose_name = "identidade Okta"
         verbose_name_plural = "identidades Okta"

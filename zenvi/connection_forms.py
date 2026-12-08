@@ -56,6 +56,8 @@ CREDENTIAL_LABELS = {
 VISIBLE_IDENTIFIERS = {"CLIENT_ID"}
 OPTIONAL_OPTIONS = {*LIST_FIELDS, "organization", "finding_filter", "account_id"}
 OPTIONAL_CREDENTIALS = {"SESSION_TOKEN"}
+GITLAB_SCA_TEMPLATE = "gitlab-sca"
+GITLAB_SCA_PARSER = "GitLab Dependency Scanning Report"
 
 
 class ProviderForm(forms.ModelForm):
@@ -89,6 +91,19 @@ class ProviderForm(forms.ModelForm):
                     initial=options.get(name, ORIGIN_DEFAULTS.get(provider) if name == "base_url" else ""),
                     disabled=name == "base_url" and bool(self.instance.pk),
                 )
+        if provider == "gitlab":
+            sca = next((report for report in options.get("reports", [])
+                        if isinstance(report, dict) and report.get("name") == GITLAB_SCA_TEMPLATE), {})
+            self.fields["sca_job"] = forms.CharField(
+                required=False, max_length=255, label="Job de dependências do GitLab CI",
+                initial=sca.get("job", ""), widget=forms.TextInput(attrs={"placeholder": "dependency-scanning"}),
+                help_text="Opcional. Informe o nome do job para importar SCA nos projetos desta conexão.",
+            )
+            self.fields["sca_artifact"] = forms.CharField(
+                required=False, max_length=400, label="Arquivo do relatório de dependências",
+                initial=sca.get("path", ""), widget=forms.TextInput(attrs={"placeholder": "gl-dependency-scanning-report.json"}),
+                help_text="Use o caminho do arquivo publicado em artifacts:paths.",
+            )
         if self.allow_origin:
             self.fields["authorize_origin"] = forms.BooleanField(
                 label="Autorizar este endereço HTTPS", required=False,
@@ -126,6 +141,8 @@ class ProviderForm(forms.ModelForm):
                 self.options[name] = value.rstrip("/")
             else:
                 self.options[name] = value
+        if self.provider == "gitlab":
+            self._clean_gitlab_sca(cleaned)
         if not self.errors:
             validate_connection_options(self.provider, self.options)
         self.new_origin = None
@@ -152,6 +169,27 @@ class ProviderForm(forms.ModelForm):
         else:
             self.new_credentials = {}
         return cleaned
+
+    def _clean_gitlab_sca(self, cleaned):
+        if "sca_job" not in self.data and "sca_artifact" not in self.data:
+            return
+        job = cleaned.get("sca_job", "")
+        path = cleaned.get("sca_artifact", "")
+        if bool(job) != bool(path):
+            self.add_error("sca_artifact" if job else "sca_job", "Preencha o job e o caminho juntos.")
+            return
+        if path and any(part in {"", ".", ".."} for part in path.split("/")):
+            self.add_error("sca_artifact", "Informe um caminho relativo válido.")
+            return
+        reports = [report for report in self.options.get("reports", [])
+                   if not isinstance(report, dict) or report.get("name") != GITLAB_SCA_TEMPLATE]
+        if job:
+            reports.append({
+                "name": GITLAB_SCA_TEMPLATE, "job": job, "path": path,
+                "parser": GITLAB_SCA_PARSER, "category": "sca",
+            })
+        if reports or "reports" in self.options:
+            self.options["reports"] = reports
 
     def save(self, commit=True):
         self.instance.options = self.options

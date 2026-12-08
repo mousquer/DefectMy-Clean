@@ -1,4 +1,5 @@
 import logging
+from datetime import timedelta
 from secrets import token_urlsafe
 from time import time
 
@@ -8,6 +9,7 @@ from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.forms import AuthenticationForm
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
@@ -17,7 +19,8 @@ from dojo.middleware import LoginRequiredMiddleware
 from dojo.user.ui.views import DojoLoginView, login_password_ratelimit_key
 
 from .access import role_of
-from .identity_models import LoginBranding, OktaIdentity
+from .identity_models import LoginBranding
+from .models import Squad
 from .okta import (
     SESSION_IDENTITY_KEY,
     SESSION_TRANSACTION_KEY,
@@ -26,6 +29,8 @@ from .okta import (
     exchange_code,
     same_secret,
 )
+
+from .provisioning import resolve_okta_identity
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +106,7 @@ def okta_start(request):
         "next": next_path(request.GET.get("next")), "started_at": int(time()),
     }
     try:
-        destination = authorize_url(transaction)
+        destination = authorize_url(transaction, include_groups=Squad.objects.exclude(okta_group="").exists())
     except OktaError as exc:
         logger.warning("Início de login Okta indisponível: %s", exc)
         return signin_page(request, error="O login corporativo está indisponível no momento.", status=503)
@@ -128,13 +133,13 @@ def okta_callback(request):
     except OktaError as exc:
         logger.warning("Retorno do login Okta recusado: %s", exc)
         return signin_page(request, error="Não foi possível validar o login corporativo. Tente novamente.", status=400)
-    identity = OktaIdentity.objects.select_related("user").filter(
-        issuer=settings.ZENVI_OKTA_ISSUER, subject=claims["sub"], user__is_active=True,
-    ).first()
+    identity = resolve_okta_identity(settings.ZENVI_OKTA_ISSUER, claims)
     if identity is None or not role_of(identity.user):
         return signin_page(request, error="Esta conta Okta ainda não tem acesso ao painel.", status=403)
     login(request, identity.user, backend=settings.AUTHENTICATION_BACKENDS[0])
     request.session[SESSION_IDENTITY_KEY] = identity.pk
+    if identity.managed_by_okta:
+        request.session.set_expiry(timezone.now() + timedelta(hours=1))
     return redirect(transaction["next"])
 
 

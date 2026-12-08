@@ -6,7 +6,7 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Max, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
@@ -156,8 +156,15 @@ def inventory(request):
     open_findings = findings_for(request.user).filter(
         is_open(), test__engagement__product_id=OuterRef("product_id"),
     ).order_by().values("test__engagement__product_id").annotate(total=Count("pk")).values("total")
+    sca_feed = ScanFeed.objects.filter(asset_id=OuterRef("pk"), enabled=True, category=ScanFeed.Category.SCA)
+    sca_imports = Test_Import.objects.filter(test__engagement__product_id=OuterRef("product_id")).filter(
+        Q(test__zenvi_feed__category=ScanFeed.Category.SCA) | Q(test__test_type__name="GitLab Dependency Scanning Report"),
+    ).order_by("-created", "-pk")
     rows = assets.annotate(
         last_import=Subquery(imported), open_findings=Coalesce(Subquery(open_findings), 0),
+        has_sca_source=Exists(sca_feed), last_sca=Subquery(sca_imports.values("created")[:1]),
+        has_imported_sca=Exists(sca_feed.filter(test_id__isnull=False).exclude(last_digest="")),
+        last_sca_commit=Subquery(sca_imports.values("commit_hash")[:1]),
     ).order_by("github_path", "gitlab_path", "id")
     page = Paginator(rows, 30)
     return render(request, "zenvi/inventory.html", {

@@ -277,6 +277,11 @@ class AssetAdmin(ConfigurationAdmin):
     raw_id_fields = ("product",)
     readonly_fields = ("connection", "gitlab_id", "gitlab_path", "default_branch", "synced_at")
 
+    def save_model(self, request, obj, form, change):
+        if change and "squad" in form.changed_data:
+            obj.squad_automatic = False
+        super().save_model(request, obj, form, change)
+
     @admin.display(description="Último commit", ordering="commit_at")
     def last_commit(self, obj):
         return obj.commit_at
@@ -294,6 +299,11 @@ class MembershipAdmin(OwnerAdmin):
 class SquadAdmin(ConfigurationAdmin):
     search_fields = ("name",)
     filter_horizontal = ("alert_owners",)
+
+    def get_readonly_fields(self, request, obj=None):
+        if request.user.is_superuser and not getattr(request, "zenvi_preview", None):
+            return ()
+        return ("gitlab_connection", "gitlab_group", "okta_group")
 
     def formfield_for_manytomany(self, db_field, request, **kwargs):
         if db_field.name == "alert_owners":

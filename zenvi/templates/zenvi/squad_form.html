@@ -1,0 +1,20 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{% if squad %}Editar squad{% else %}Novo squad{% endif %} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:squads' %}">← Squads</a></p>
+<h1>{% if squad %}{{ squad.name }}{% else %}Novo squad{% endif %}</h1>
+<section class="panel">
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <div class="connection-fields">
+      {% for field in form %}
+        <div>{{ field.label_tag }}{{ field }}{{ field.errors }}
+          {% if field.help_text %}<small class="muted field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    <button>Salvar squad</button>
+  </form>
+</section>
+{% endblock %}

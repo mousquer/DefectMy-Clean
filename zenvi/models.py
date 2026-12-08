@@ -2,6 +2,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator, URLValidator
 from django.db import models
+from django.db.models.functions import Lower
 
 from .alert_models import ActionPlan, AlertDelivery, AlertRule  # noqa: F401
 from .identity_models import LoginBranding, OktaIdentity  # noqa: F401
@@ -11,11 +12,47 @@ https_only = URLValidator(schemes=["https"])
 
 class Squad(models.Model):
     name = models.CharField("Nome", max_length=120, unique=True)
+    tech_lead = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Tech Lead", on_delete=models.SET_NULL,
+                                  related_name="+", null=True, blank=True)
+    product_manager = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="PM", on_delete=models.SET_NULL,
+                                        related_name="+", null=True, blank=True)
+    product_owner = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="PO", on_delete=models.SET_NULL,
+                                      related_name="+", null=True, blank=True)
+    coordinator = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Coordenador", on_delete=models.SET_NULL,
+                                    related_name="+", null=True, blank=True)
+    manager = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Gerente", on_delete=models.SET_NULL,
+                                related_name="+", null=True, blank=True)
+    gitlab_connection = models.ForeignKey("zenvi.Connection", verbose_name="Conexão GitLab", on_delete=models.PROTECT,
+                                          related_name="mapped_squads", limit_choices_to={"provider": "gitlab"},
+                                          null=True, blank=True)
+    gitlab_group = models.CharField("Grupo GitLab", max_length=512, blank=True)
+    okta_group = models.CharField("Grupo Okta", max_length=255, blank=True)
     alert_owners = models.ManyToManyField(
         settings.AUTH_USER_MODEL, blank=True, related_name="zenvi_alert_squads",
         verbose_name="Responsáveis pelos avisos",
         help_text="Usuários ativos com e-mail cadastrado. Sem responsáveis definidos, use os líderes do squad.",
     )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("okta_group",), condition=~models.Q(okta_group=""),
+                                    name="zenvi_unique_okta_squad_group",
+                                    violation_error_message="Este grupo Okta já está vinculado a um squad."),
+            models.UniqueConstraint(Lower("gitlab_group"), "gitlab_connection", condition=~models.Q(gitlab_group=""),
+                                    name="zenvi_unique_gitlab_squad_group",
+                                    violation_error_message="Este grupo GitLab já está vinculado a um squad nesta conexão."),
+        ]
+
+    def clean(self):
+        from .providers import GROUP_PATH
+
+        if bool(self.gitlab_connection_id) != bool(self.gitlab_group):
+            raise ValidationError({"gitlab_group": "Informe a conexão e o caminho do grupo GitLab juntos."})
+        if self.gitlab_group and (
+            not GROUP_PATH.fullmatch(self.gitlab_group)
+            or any(part in {".", ".."} for part in self.gitlab_group.split("/"))
+        ):
+            raise ValidationError({"gitlab_group": "Informe o caminho do grupo, por exemplo empresa/plataforma."})
 
     def __str__(self):
         return self.name
@@ -120,6 +157,7 @@ class Asset(models.Model):
 
     product = models.OneToOneField("dojo.Product", on_delete=models.PROTECT, related_name="zenvi_asset")
     squad = models.ForeignKey(Squad, null=True, blank=True, on_delete=models.SET_NULL)
+    squad_automatic = models.BooleanField(default=False, editable=False)
     kind = models.CharField("Tipo", max_length=12, choices=Kind.choices, default=Kind.REPOSITORY)
     exposure = models.CharField("Produto", max_length=10, choices=Exposure.choices, blank=True)
     environments = models.CharField(
@@ -139,6 +177,7 @@ class Asset(models.Model):
     owners = models.JSONField(default=list, blank=True, editable=False)
     codeowners = models.JSONField(default=list, blank=True, editable=False)
     commit_sha = models.CharField(max_length=100, blank=True, editable=False)
+    commit_author = models.CharField(max_length=255, blank=True, editable=False)
     commit_url = models.URLField(max_length=750, blank=True, editable=False)
     commit_at = models.DateTimeField("Último commit", null=True, blank=True, editable=False)
     mr_url = models.URLField(max_length=750, blank=True, editable=False)
@@ -194,6 +233,7 @@ class ScanFeed(models.Model):
     enabled = models.BooleanField(default=True)
     test = models.OneToOneField("dojo.Test", on_delete=models.SET_NULL, null=True, blank=True, editable=False,
                                 related_name="zenvi_feed")
+    managed_by_connection = models.BooleanField(default=False, editable=False)
     last_digest = models.CharField(max_length=64, blank=True, editable=False)
     last_job_id = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
 

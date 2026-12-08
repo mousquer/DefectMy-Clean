@@ -71,7 +71,7 @@ Defina o nome exibido com `ZENVI_APP_NAME` e o caminho do painel com `ZENVI_URL_
 docker compose exec -T uwsgi python manage.py zenvi_link_okta --username admin --subject SUB_DO_USUARIO
 ```
 
-Para os usuários seguintes, o Super Admin pode criar a conta, atribuir o perfil e o squad, e adicionar a identidade em **Administração → Identidades Okta**. A associação usa issuer e `sub`; o e-mail do Okta não concede acesso automaticamente. Em modo Okta, a tela só oferece o login corporativo e as sessões locais anteriores deixam de ser válidas. O botão **Sair** encerra a sessão do DefectMy. O modo `local` permite testar o aplicativo sem um tenant Okta.
+Para atribuir um perfil manualmente, o Super Admin pode criar a conta, atribuir o perfil e os squads, e adicionar a identidade em **Administração → Identidades Okta**. A associação usa o issuer e o `sub` do Okta. Em modo Okta, a tela só oferece o login corporativo e as sessões locais anteriores deixam de ser válidas. O botão **Sair** encerra a sessão do DefectMy. O modo `local` permite testar o aplicativo sem um tenant Okta.
 
 ## Perfis e fluxo de trabalho
 
@@ -87,6 +87,14 @@ Para os usuários seguintes, o Super Admin pode criar a conta, atribuir o perfil
 O Super Admin cria a conta no DefectDojo em `/user/add` e associa um perfil pelo menu **Administração**. Para DEV, um grupo por linha usa o formato `nome-da-conexao:empresa/grupo` e cobre os subgrupos dessa conexão. A extensão aplica o mesmo escopo na consulta, no acesso direto a achados e na exportação. As rotas nativas de triagem ficam disponíveis para o Super Admin. Cadastre os ativos na extensão para incluir produtos nativos que já tenham histórico.
 
 Em **Administração**, atribua o squad, o tipo interno ou externo e as tags de ambiente ao ativo. Informe tecnologias e tags como texto, por exemplo `produção, stage, homologação`. Linguagens vêm da API do GitLab. Em **Painel**, escolha os filtros e as colunas, aplique e salve o painel com um nome. No DefectDojo, crie os prazos em `/sla_config` e associe a configuração ao produto correspondente. O painel usa o prazo nativo, a data de mitigação e a idade desde a detecção para achados abertos.
+
+### Squads e grupos de acesso
+
+1. Abra **Squads → Novo squad** como Super Admin. Cadastre Tech Lead, PM, PO, Coordenador e Gerente. O cadastro de responsáveis registra quem exerce cada função. Os perfis de acesso são administrados em **Administração → Perfis**. Admin pode consultar a lista de squads.
+2. Escolha a **Conexão GitLab** e informe o **Grupo GitLab**, como `empresa/plataforma`. A próxima sincronização vincula os repositórios aos grupos por caminho. Se mais de um grupo corresponder, vence o mais específico. As atribuições manuais existentes são preservadas.
+3. Para provisionamento opcional, atribua o aplicativo OIDC aos grupos autorizados no Okta e configure a claim `groups` para incluir os nomes permitidos no **ID token** com o escopo `groups`. Informe no squad o nome exato emitido pelo Okta. A integração passa a solicitar o escopo quando existe um squad vinculado. [Configurar a claim de grupos no Okta](https://developer.okta.com/docs/guides/customize-tokens-groups-claim/main/)
+
+No primeiro login com um grupo vinculado, o DefectMy cria uma conta **DEV** limitada aos squads correspondentes. Os vínculos são atualizados no próximo login e a sessão dessas contas dura até uma hora. Cargos GitLab, como Maintainer, continuam valendo no GitLab. Para atribuir um perfil especial a uma conta já provisionada, o Super Admin desmarca **Provisionada pelo grupo Okta** em **Identidades Okta** e gerencia o perfil e os squads em **Perfis**.
 
 ### Ver como
 
@@ -141,6 +149,8 @@ Na PoC com um único projeto, informe o caminho completo em **Projetos GitLab**.
 
 Para sincronizar os projetos ativos de um grupo e seus subgrupos, preencha **Grupos GitLab** com o caminho completo. Cadastre um token do grupo com papel **Reporter** e escopos `read_api` e `read_repository`. Guarde o token na conexão e use nomes fictícios nos exemplos versionados. [Tokens de grupo do GitLab](https://docs.gitlab.com/user/group/settings/group_access_tokens/) Para um GitLab próprio, o Super Admin autoriza primeiro a origem HTTPS em **Administração → Origens autorizadas de integração**. Depois, abra a conexão e clique em **Sincronizar agora**. Confira a última execução e abra **Repositórios**. Os Cards são issues GitLab identificadas pelo IID no projeto.
 
+A consulta percorre as páginas do grupo e de seus subgrupos. Repositórios arquivados ou que aparecem no grupo apenas por compartilhamento ficam fora da descoberta. A capacidade de uma execução depende do acesso do token, dos limites da API e do volume de chamadas de metadados e relatórios. Se **Conexões** indicar HTTP 429 ou se a execução atingir o limite da tarefa, divida o inventário por subgrupos sem sobreposição. Respostas 401, 403 ou 404 pedem conferência de validade, permissões e escopos do token. [API de projetos por grupo](https://docs.gitlab.com/api/groups/#list-projects) · [Paginação da API](https://docs.gitlab.com/api/rest/#pagination)
+
 | Conexão | Campos no DefectMy | Configuração |
 | --- | --- | --- |
 | Tenable Cloud | Identificador ou chave de acesso, chave secreta | Em fontes de **Redes**, informe o ID do scan e o parser `Tenable Scan`. Em fontes **WAS**, informe o UUID do ativo e o parser `Generic Findings Import`. |
@@ -150,7 +160,7 @@ Para sincronizar os projetos ativos de um grupo e seus subgrupos, preencha **Gru
 
 ### GitLab, CVEs e cobertura
 
-Na conexão GitLab, use as opções abaixo como modelo e ajuste o job e o caminho aos nomes usados na sua pipeline.
+Na conexão GitLab, preencha **Job de dependências do GitLab CI** com o nome real do job e **Arquivo do relatório de dependências** com o caminho publicado, por exemplo `gl-dependency-scanning-report.json`. Para configuração legada por JSON, use o exemplo abaixo.
 
 ```json
 {
@@ -168,9 +178,11 @@ Na conexão GitLab, use as opções abaixo como modelo e ajuste o job e o caminh
 }
 ```
 
-O inventário inclui a branch principal, o último commit dessa branch, a última atualização de MR de qualquer status e os membros com acesso Owner, além das referências declaradas no `CODEOWNERS`. A configuração pode criar fontes automaticamente nos projetos em que o job aparecer. Para configurações específicas por repositório, cadastre uma fonte manualmente na administração.
+O inventário inclui a branch principal, o autor e a data do último commit dessa branch, a última atualização de MR de qualquer status e os membros com acesso Owner, além das referências declaradas no `CODEOWNERS`. A configuração pode criar fontes automaticamente nos projetos em que o job aparecer. Para configurações específicas por repositório, cadastre uma fonte manualmente na administração.
 
-O job precisa expor o arquivo também em `artifacts:paths`. Para obter CVEs, a integração importa os achados existentes nesses artefatos a partir da pipeline bem-sucedida mais recente da branch principal. A data da última importação ajuda a conferir a cobertura. Para importar um relatório de outra execução, use **Enviar arquivo** na fonte. O encerramento por ausência é opcional por fonte e deve ser habilitado em relatórios completos. Uma exportação WAS sem achados para o UUID configurado exige conferência antes do encerramento em lote.
+O job precisa gerar o relatório GitLab de Dependency Scanning e expor o arquivo em `artifacts:paths`. Para cada job configurado, a integração procura a execução bem-sucedida mais recente entre as últimas cinco pipelines bem-sucedidas da branch principal. [Dependency Scanning do GitLab](https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/)
+
+Em **Repositórios**, o número mostra os achados abertos. A coluna **Cobertura SCA** indica se existe um relatório importado e, quando o commit é conhecido, se ele corresponde ao último commit da branch principal. A cobertura de CVEs depende das dependências e versões identificadas pela pipeline e da base usada pelo scanner. Para importar um relatório de outra execução, use **Enviar arquivo** na fonte. O encerramento por ausência é opcional por fonte e deve ser habilitado em relatórios completos. Uma exportação WAS sem achados para o UUID configurado exige conferência antes do encerramento em lote.
 
 ### Vínculos e dados de avaliação
 

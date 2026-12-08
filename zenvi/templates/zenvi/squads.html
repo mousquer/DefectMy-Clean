@@ -1,0 +1,33 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Squads · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Squads</h1>
+{% if owner and not request.zenvi_preview %}<p><a class="button" href="{% url 'zenvi:squad_add' %}">Novo squad</a></p>{% endif %}
+<section class="panel">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Squad</th><th>Tech Lead</th><th>PM</th><th>PO</th><th>Coordenador</th><th>Gerente</th><th>Grupo GitLab</th><th>Grupo Okta</th><th>Repositórios</th></tr></thead>
+      <tbody>
+        {% for squad in page %}
+          <tr>
+            <td>{% if owner and not request.zenvi_preview %}<a href="{% url 'zenvi:squad_edit' squad.pk %}">{{ squad.name }}</a>{% else %}{{ squad.name }}{% endif %}</td>
+            <td>{{ squad.tech_lead.get_full_name|default:squad.tech_lead|default:"—" }}</td>
+            <td>{{ squad.product_manager.get_full_name|default:squad.product_manager|default:"—" }}</td>
+            <td>{{ squad.product_owner.get_full_name|default:squad.product_owner|default:"—" }}</td>
+            <td>{{ squad.coordinator.get_full_name|default:squad.coordinator|default:"—" }}</td>
+            <td>{{ squad.manager.get_full_name|default:squad.manager|default:"—" }}</td>
+            <td>{% if squad.gitlab_connection %}{{ squad.gitlab_connection.name }}<br>{{ squad.gitlab_group }}{% else %}—{% endif %}</td>
+            <td>{{ squad.okta_group|default:"—" }}</td>
+            <td>{{ squad.repositories }}</td>
+          </tr>
+        {% empty %}<tr><td colspan="9">Nenhum squad cadastrado.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if page.has_other_pages %}<nav class="pages" aria-label="Paginação">
+    {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Anterior</a>{% endif %}
+    <span>Página {{ page.number }} de {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Próxima</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endblock %}

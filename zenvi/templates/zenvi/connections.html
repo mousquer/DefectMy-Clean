@@ -63,7 +63,7 @@
     {% if owner %}
       <a class="button" href="{% url 'zenvi:view_as' %}">Ver como</a>
       <a href="{% url 'zenvi_admin:zenvi_membership_changelist' %}">Usuários e perfis</a>
-      <a href="{% url 'zenvi_admin:zenvi_squad_changelist' %}">Squads</a>
+      <a href="{% url 'zenvi:squads' %}">Squads</a>
       <a href="{% url 'zenvi_admin:zenvi_integrationorigin_changelist' %}">Origens autorizadas</a>
     {% endif %}
     <a href="{% url 'zenvi_admin:zenvi_asset_changelist' %}">Ativos e repositórios</a>

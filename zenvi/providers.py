@@ -246,24 +246,31 @@ class GitLab(Client):
         )
         return {
             "default_branch": branch, "commit_sha": commit.get("id", ""),
+            "commit_author": (commit.get("author_name") or commit.get("committer_name") or "")[:255],
             "commit_at": commit.get("committed_date"), "commit_url": https_link(commit.get("web_url")),
             "mr_at": merge.get("updated_at"), "mr_url": https_link(merge.get("web_url")),
             "web_url": https_link(project.get("web_url")), "gitlab_path": project["path_with_namespace"],
             "languages": languages or {}, "owners": owners, "codeowners": sorted(codeowners),
         }
 
-    def latest_jobs(self, asset):
+    def latest_jobs(self, asset, job_names):
         api = f"/api/v4/projects/{asset.gitlab_id}"
         rows, _ = self.json(
             f"{api}/pipelines", params={
-                "ref": asset.default_branch, "status": "success", "per_page": 1,
+                "ref": asset.default_branch, "status": "success", "per_page": 5,
                 "order_by": "id", "sort": "desc",
             },
         )
-        if not rows:
-            return {}
-        jobs = self.pages(f"{api}/pipelines/{int(rows[0]['id'])}/jobs", scope="success")
-        return {job["name"]: job for job in jobs}
+        wanted = set(job_names)
+        found = {}
+        for pipeline in (rows or [])[:5]:
+            for job in self.pages(f"{api}/pipelines/{int(pipeline['id'])}/jobs", scope="success"):
+                if job["name"] in wanted:
+                    found[job["name"]] = job
+                    wanted.remove(job["name"])
+                    if not wanted:
+                        return found
+        return found
 
     def artifact(self, asset, job_id, path):
         parts = path.split("/")
@@ -440,6 +447,8 @@ class GitHub(Client):
         return {
             "github_path": repo["full_name"], "default_branch": branch, "web_url": https_link(repo.get("html_url")),
             "commit_sha": commit.get("sha", ""), "commit_url": https_link(commit.get("html_url")),
+            "commit_author": (((commit.get("commit") or {}).get("author") or {}).get("name")
+                              or (commit.get("author") or {}).get("login") or "")[:255],
             "commit_at": (commit.get("commit") or {}).get("committer", {}).get("date"),
             "mr_at": pull.get("updated_at"), "mr_url": https_link(pull.get("html_url")),
             "languages": languages or {}, "owners": [owner] if owner else [],

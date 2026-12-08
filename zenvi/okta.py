@@ -81,7 +81,7 @@ def issuer_config():
     return metadata
 
 
-def authorize_url(transaction):
+def authorize_url(transaction, *, include_groups=False):
     metadata = issuer_config()
     digest = hashlib.sha256(transaction["verifier"].encode()).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
@@ -89,7 +89,7 @@ def authorize_url(transaction):
         "client_id": settings.ZENVI_OKTA_CLIENT_ID,
         "response_type": "code",
         "response_mode": "query",
-        "scope": "openid",
+        "scope": "openid profile email groups" if include_groups else "openid",
         "redirect_uri": callback_url(),
         "state": transaction["state"],
         "nonce": transaction["nonce"],

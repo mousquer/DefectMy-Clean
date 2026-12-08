@@ -134,6 +134,7 @@
       {% if has_inventory %}<a href="{% url 'zenvi:leaks' %}"{% if route == 'leaks' %} aria-current="page"{% endif %}>Vazamentos</a>{% endif %}
       {% if has_inventory %}<a href="{% url 'zenvi:assessments' %}"{% if route == 'assessments' %} aria-current="page"{% endif %}>Avaliações</a>{% endif %}
       {% if has_calendar %}<a href="{% url 'zenvi:calendar' %}"{% if route == 'calendar' %} aria-current="page"{% endif %}>Calendário</a>{% endif %}
+      {% if configure %}<a href="{% url 'zenvi:squads' %}"{% if route == 'squads' or route == 'squad_add' or route == 'squad_edit' %} aria-current="page"{% endif %}>Squads</a>{% endif %}
       {% if configure %}<a href="{% url 'zenvi:alert_rules' %}"{% if route == 'alert_rules' %} aria-current="page"{% endif %}>Avisos</a>{% endif %}
       {% if configure %}<a href="{% url 'zenvi:connections' %}"{% if route == 'connections' or route == 'connection_add' or route == 'connection_edit' %} aria-current="page"{% endif %}>Conexões</a>{% endif %}
       {% if owner %}<a href="{% url 'dashboard' %}">Área avançada</a>{% endif %}
