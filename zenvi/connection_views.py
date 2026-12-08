@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -11,7 +12,9 @@ from django.views.decorators.http import require_http_methods, require_POST
 from kombu.exceptions import OperationalError
 
 from .access import require_configuration
+from .alert_models import AlertDelivery
 from .connection_forms import EXTRA_PROVIDERS, PROVIDERS, ProviderForm, ReportSourceForm
+from .google_chat import post_notice
 from .integration_credentials import write_credentials
 from .integration_sync import SYNC_PROVIDERS, enqueue_sync, sync_status
 from .models import Connection, IntegrationOrigin, ScanFeed
@@ -112,6 +115,26 @@ def connection_sync(request, connection_id):
             messages.info(request, "Já existe uma sincronização para esta conexão.")
     if request.POST.get("from_list") == "1":
         return redirect("zenvi:connections")
+    return redirect("zenvi:connection_edit", connection_id=connection.pk)
+
+
+@never_cache
+@require_POST
+def connection_chat_test(request, connection_id):
+    require_configuration(request.user)
+    if getattr(request, "zenvi_preview", None):
+        raise PermissionDenied
+    connection = get_object_or_404(connections_queryset(), pk=connection_id, provider=Connection.Provider.GOOGLECHAT)
+    status, detail = post_notice(
+        connection, f"[{settings.ZENVI_APP_NAME}] Teste do Google Chat",
+        "Esta é uma mensagem de teste do webhook cadastrado no painel.",
+    )
+    if status == AlertDelivery.Status.SENT:
+        messages.success(request, "O Google Chat aceitou a mensagem de teste. Confira o destino.")
+    elif status == AlertDelivery.Status.UNKNOWN:
+        messages.warning(request, detail)
+    else:
+        messages.error(request, detail)
     return redirect("zenvi:connection_edit", connection_id=connection.pk)
 
 

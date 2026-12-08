@@ -458,6 +458,37 @@ class DashboardTests(TestCase):
         self.assertRedirects(response, reverse("zenvi:alert_rules"), fetch_redirect_response=False)
         self.assertEqual(AlertRule.objects.get(name="SLA da equipe").chat_connection_id, destination.pk)
 
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef", ZENVI_APP_NAME="Painel de Segurança")
+    def test_google_chat_test_sends_only_a_fixed_message_and_displays_delivery_status(self):
+        connection = Connection.objects.create(name="chat-teste", provider=Connection.Provider.GOOGLECHAT, enabled=False)
+        webhook = "https://chat.googleapis.com/v1/spaces/DEMO/messages?key=example&token=synthetic-demo-token"
+        write_credentials(connection, {"WEBHOOK_URL": webhook})
+        url = reverse("zenvi:connection_chat_test", args=[connection.pk])
+        detail = reverse("zenvi:connection_edit", args=[connection.pk])
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(detail), "Enviar mensagem de teste")
+        with patch("zenvi.google_chat.requests.post") as send:
+            self.assertEqual(self.client.get(url).status_code, 405)
+            send.assert_not_called()
+            send.return_value.__enter__.return_value.status_code = 200
+            response = self.client.post(url, {"text": "texto ignorado"}, follow=True)
+            self.assertContains(response, "O Google Chat aceitou a mensagem de teste.")
+            self.assertNotContains(response, webhook)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], webhook)
+            self.assertEqual(send.call_args.kwargs["json"], {
+                "text": "[Painel de Segurança] Teste do Google Chat\n\n"
+                        "Esta é uma mensagem de teste do webhook cadastrado no painel.",
+            })
+            send.return_value.__enter__.return_value.status_code = 403
+            rejected = self.client.post(url, follow=True)
+            self.assertContains(rejected, "Google Chat retornou HTTP 403.")
+            self.assertNotContains(rejected, webhook)
+            self.client.force_login(self.dev)
+            self.assertEqual(self.client.post(url).status_code, 403)
+            self.assertEqual(send.call_count, 2)
+        self.assertFalse(AlertDelivery.objects.exists())
+
     @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
     def test_cloud_connections_import_existing_findings_without_duplication(self):
         aws = Connection.objects.create(name="aws-security", provider="aws", options={"region": "sa-east-1"})

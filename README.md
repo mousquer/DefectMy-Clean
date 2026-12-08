@@ -108,7 +108,7 @@ Na aba **Calendário**, filtre por mês, dia, squad e evento. Os prazos vêm do 
 
 ### Envio e histórico
 
-Com o worker e o Celery Beat em execução, as regras ativas com destino do Google Chat são avaliadas a cada dez minutos. O webhook fica criptografado na conexão e pertence ao espaço ou à conversa em que foi criado. Os nomes usados nas mensagens vêm dos responsáveis cadastrados no painel. Em **Avisos**, o histórico registra o evento, o destino e o estado. Quando o Google Chat aceita a mensagem, o horário aparece no calendário.
+Com o worker e o Celery Beat em execução, as regras ativas com destino do Google Chat são avaliadas a cada dez minutos. O webhook fica criptografado na conexão e pertence ao espaço ou à conversa em que foi criado. Na conexão salva, use **Enviar mensagem de teste** para confirmar a entrega com uma mensagem fixa. Os nomes usados nas mensagens vêm dos responsáveis cadastrados no painel. Em **Avisos**, o histórico registra o evento, o destino e o estado. Quando o Google Chat aceita a mensagem, o horário aparece no calendário.
 
 Para habilitar também e-mail, copie `deploy/notifications.env.example` para `deploy/notifications.env`, limite a leitura do arquivo e configure `DD_EMAIL_URL` e `ZENVI_ALERT_FROM`. Defina `ZENVI_ALERTS_ENABLED=true` no `.env` e recrie os serviços da aplicação. Entregas sem confirmação ficam registradas para evitar duplicidade.
 

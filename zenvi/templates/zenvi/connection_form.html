@@ -5,7 +5,15 @@
 <h1>{{ provider_label }}</h1>
 {% if provider_instructions %}<p class="muted">{{ provider_instructions }}</p>{% endif %}
 {% if connection.provider == 'googlechat' %}
-  <p><a href="{% url 'zenvi:alert_rules' %}">Vincular este destino a uma regra de aviso</a></p>
+  <div class="actions">
+    {% if not request.zenvi_preview %}
+      <form method="post" action="{% url 'zenvi:connection_chat_test' connection.pk %}">
+        {% csrf_token %}
+        <button class="secondary" type="submit">Enviar mensagem de teste</button>
+      </form>
+    {% endif %}
+    <a href="{% url 'zenvi:alert_rules' %}">Vincular este destino a uma regra de aviso</a>
+  </div>
 {% endif %}
 {% if connection and can_sync or connection and status.state %}
   <section class="panel">

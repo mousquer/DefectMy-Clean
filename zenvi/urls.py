@@ -9,6 +9,7 @@ urlpatterns = [
     path("conexoes/status/", connection_views.connection_status, name="connection_status"),
     path("conexoes/nova/<slug:provider>/", connection_views.connection_edit, name="connection_add"),
     path("conexoes/<int:connection_id>/", connection_views.connection_edit, name="connection_edit"),
+    path("conexoes/<int:connection_id>/testar-chat/", connection_views.connection_chat_test, name="connection_chat_test"),
     path("conexoes/<int:connection_id>/sincronizar/", connection_views.connection_sync, name="connection_sync"),
     path("conexoes/fontes/<slug:source>/", connection_views.report_source, name="report_source"),
     path("conexoes/<int:connection_id>/fontes/<slug:source>/", connection_views.report_source, name="connection_source"),
