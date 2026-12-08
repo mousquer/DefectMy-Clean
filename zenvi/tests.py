@@ -34,7 +34,7 @@ from .okta import SESSION_IDENTITY_KEY
 from .openasm import OpenASM
 from .providers import GitLab, IntegrationError, secret, validate_connection_options
 from .sync import import_report, normalize_was, sync_github, sync_gitlab, sync_openasm
-from .tasks import synchronize_connections
+from .tasks import send_sla_alerts, synchronize_connections
 
 
 @override_settings(SECRET_KEY="defectzenvi-development-test-key")
@@ -370,6 +370,27 @@ class DashboardTests(TestCase):
         source = ScanFeed.objects.get(name="relatorio-sca")
         self.assertEqual(source.asset_id, self.asset_a.pk)
         self.assertEqual(source.source, ScanFeed.Source.GITLAB)
+
+    def test_sync_button_accepts_defectdojo_celery_context(self):
+        self.client.force_login(self.admin)
+        connection = self.asset_a.connection
+        url = reverse("zenvi:connection_sync", args=[connection.pk])
+
+        with patch.object(synchronize_connections.app, "send_task") as send_task:
+            response = self.client.post(url)
+        self.assertRedirects(response, reverse("zenvi:connection_edit", args=[connection.pk]), fetch_redirect_response=False)
+        task_name, args, kwargs = send_task.call_args.args
+        self.assertEqual(task_name, synchronize_connections.name)
+        self.assertEqual(args, (self.admin.pk, [connection.pk]))
+        self.assertIn("async_user_id", kwargs)
+
+    def test_sla_alert_task_accepts_defectdojo_celery_context(self):
+        with patch.object(send_sla_alerts.app, "send_task") as send_task:
+            send_sla_alerts.delay()
+        task_name, args, kwargs = send_task.call_args.args
+        self.assertEqual(task_name, send_sla_alerts.name)
+        self.assertEqual(args, ())
+        self.assertIn("async_user_id", kwargs)
 
     def test_worker_rechecks_permissions_after_the_request_is_queued(self):
         with patch("zenvi.integration_sync.run_sync") as run:

@@ -1,8 +1,9 @@
 from celery import shared_task
 
 
+# DefectDojo adds task context before Celery validates the callable signature.
 @shared_task(name="zenvi.tasks.send_sla_alerts", ignore_result=True, soft_time_limit=540, time_limit=570)
-def send_sla_alerts():
+def send_sla_alerts(**_task_context):
     from .alerts import run_alerts
 
     run_alerts(max_sends=30)
@@ -12,7 +13,7 @@ def send_sla_alerts():
     name="zenvi.tasks.synchronize_connections", ignore_result=True,
     soft_time_limit=780, time_limit=810,
 )
-def synchronize_connections(actor_id, ids):
+def synchronize_connections(actor_id, ids, **_task_context):
     from django.contrib.auth import get_user_model
 
     from .access import can_configure
