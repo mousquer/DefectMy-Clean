@@ -1,0 +1,7 @@
+<div class="notice preview-banner" role="status">
+  <span>Visualizando como <strong>{{ request.zenvi_preview.get_role_display }}</strong> · {{ request.user.username }}. Somente leitura.</span>
+  <form action="{% url 'zenvi:view_as_stop' %}" method="post">
+    {% csrf_token %}
+    <button type="submit">Voltar ao Super Admin</button>
+  </form>
+</div>

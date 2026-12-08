@@ -1,0 +1,13 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Ver como · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Ver como</h1>
+<section class="panel">
+  <p>Escolha uma conta para conferir as telas e os dados que o perfil dela pode acessar. A visualização é somente leitura.</p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button>Iniciar visualização</button>
+  </form>
+</section>
+{% endblock %}

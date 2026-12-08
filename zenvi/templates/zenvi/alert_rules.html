@@ -1,0 +1,43 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Avisos · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Avisos</h1>
+<section class="panel">
+  <h2>Regras de envio</h2>
+  <p>{% if sending_enabled %}Envio externo habilitado.{% else %}Envio externo desativado. A prévia está disponível.{% endif %}</p>
+  <p><a href="{% url 'zenvi_admin:zenvi_alertrule_add' %}" class="button">Nova regra</a></p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Regra</th><th>Squad</th><th>Evento</th><th>Destinos</th><th>Estado</th><th>Simulação</th></tr></thead>
+      <tbody>
+      {% for rule in rules %}
+        <tr>
+          <td><a href="{% url 'zenvi_admin:zenvi_alertrule_change' rule.pk %}">{{ rule.name }}</a></td>
+          <td>{{ rule.squad }}</td><td>{{ rule.get_trigger_display }}</td>
+          <td>{% if rule.send_email %}E-mail{% endif %}{% if rule.chat_provider %}{% if rule.send_email %} · {% endif %}{{ rule.get_chat_provider_display }} ({{ rule.chat_label }}){% endif %}</td>
+          <td>{% if rule.enabled %}Ativa{% else %}Pausada{% endif %}</td>
+          <td><a href="{% url 'zenvi:alert_preview' rule.pk %}">Prévia dos avisos</a></td>
+        </tr>
+      {% empty %}<tr><td colspan="6">Nenhuma regra cadastrada.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<section class="panel">
+  <h2>Histórico de avisos</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>ID</th><th>Horário</th><th>Evento</th><th>Canal e destino</th><th>Estado</th></tr></thead>
+      <tbody>
+      {% for item in page %}
+        <tr><td>AV-{{ item.pk }}</td><td>{{ item.sent_at|default:item.created_at|date:"d/m/Y H:i" }}</td>
+        <td>{{ item.get_event_display }}<br>{{ item.finding_title }} · {{ item.squad_name }}</td>
+        <td>{{ item.get_channel_display }} · {{ item.destination }}</td>
+        <td>{{ item.get_status_display }}{% if item.detail %}<br>{{ item.detail }}{% endif %}</td></tr>
+      {% empty %}<tr><td colspan="5">Nenhum aviso registrado.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

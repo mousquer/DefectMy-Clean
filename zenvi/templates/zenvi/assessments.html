@@ -1,0 +1,35 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Avaliações · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Avaliações</h1>
+<section class="panel">
+  {% if can_create and not request.zenvi_preview %}<p><a class="button" href="{% url 'zenvi:assessment_new' %}">Nova avaliação</a></p>{% endif %}
+  <form method="get" class="actions" style="margin-bottom:1rem">
+    <label for="assessment-status">Status</label>
+    <select id="assessment-status" name="status">
+      <option value="">Todas</option>
+      <option value="ativa" {% if selected_state == "ativa" %}selected{% endif %}>Ativas</option>
+      <option value="encerrada" {% if selected_state == "encerrada" %}selected{% endif %}>Encerradas</option>
+    </select>
+    <button>Filtrar</button>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Avaliação</th><th>Ativo</th><th>Squad</th><th>Período</th><th>Status</th><th>Achados abertos</th></tr></thead>
+      <tbody>
+      {% for item in page %}
+        <tr>
+          <td>{% if owner %}<a href="{% url 'view_engagement' item.pk %}">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}</td>
+          <td><a href="{% url 'zenvi:dashboard' %}?asset={{ item.product.zenvi_asset.pk }}">{{ item.product.zenvi_asset }}</a></td>
+          <td>{{ item.product.zenvi_asset.squad|default:"Sem squad" }}</td>
+          <td>{{ item.target_start|date:"d/m/Y" }} a {{ item.target_end|date:"d/m/Y" }}</td>
+          <td>{% if item.active %}Ativa{% else %}Encerrada{% endif %}</td>
+          <td>{{ item.open_findings }}</td>
+        </tr>
+      {% empty %}<tr><td colspan="6">Nenhuma avaliação disponível.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

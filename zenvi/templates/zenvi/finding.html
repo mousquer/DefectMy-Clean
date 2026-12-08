@@ -1,0 +1,39 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{{ row.title }} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p class="muted">{{ row.asset }}</p>
+<h1 class="wrap">{{ row.title }}</h1>
+{% if owner and not is_secret_report %}<p><a href="{% url 'view_finding' finding.id %}">Abrir triagem no DefectDojo</a></p>{% endif %}
+<section class="panel">
+  <dl class="facts">
+  {% for label, value in facts %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+  </dl>
+</section>
+{% if is_secret_report %}
+<section class="panel">
+  <h2>Localização da exposição</h2>
+  <p>Consulte o arquivo e a linha na área <a href="{% url 'zenvi:leaks' %}">Vazamentos</a>. Revise se a credencial precisa ser revogada ou rotacionada.</p>
+</section>
+{% else %}
+<section class="panel"><h2>Descrição</h2><div class="description">{{ finding.description }}</div></section>
+{% if finding.mitigation %}<section class="panel"><h2>Correção recomendada</h2><div class="description">{{ finding.mitigation }}</div></section>{% endif %}
+{% endif %}
+<section class="panel">
+  <h2>Vínculos</h2>
+  {% if row.references %}
+    <ul>{% for item in row.references %}
+      <li>{{ item.get_kind_display }} · {% if item.url %}<a href="{{ item.url }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}{% if item.status %} · {{ item.status }}{% endif %}</li>
+    {% endfor %}</ul>
+  {% else %}<p>Nenhum vínculo registrado.</p>{% endif %}
+  {% if configure %}<a href="{% url 'zenvi_admin:zenvi_reference_add' %}?finding={{ finding.id }}">Adicionar vínculo</a>{% endif %}
+</section>
+<section class="panel">
+  <h2>Planos de ação</h2>
+  {% if plans %}
+    <ul>{% for item in plans %}
+      <li><a href="{% url 'zenvi:plan' item.pk %}">{{ item.title }}</a> · {{ item.get_status_display }} · {{ item.due_on|date:"d/m/Y" }}</li>
+    {% endfor %}</ul>
+  {% else %}<p>Nenhum plano cadastrado.</p>{% endif %}
+  {% if can_plan and not request.zenvi_preview %}<a class="button" href="{% url 'zenvi:plan_create' finding.pk %}">Criar plano de ação</a>{% endif %}
+</section>
+{% endblock %}

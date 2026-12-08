@@ -1,0 +1,49 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Busca de código · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Busca de código</h1>
+<section class="panel">
+  <p class="muted">Busque palavras e frases nos arquivos da branch principal dos repositórios GitLab do seu escopo.</p>
+  {% if total %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      <div class="filters">
+        {% for field in form %}<div class="filter-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+      </div>
+      <p class="muted">A busca indexada consulta até {{ batch_size }} projetos por lote. A busca direta lê um repositório por vez.</p>
+      <button>Pesquisar</button>
+    </form>
+  {% else %}
+    <p>Nenhuma conexão GitLab ativa com repositórios sincronizados no seu escopo.</p>
+  {% endif %}
+</section>
+{% if reports %}
+  {% if batch_info %}<h2>Lote {{ batch_info.0 }} de {{ batch_info.1 }}</h2>{% endif %}
+  {% for asset, result in reports %}
+    <section class="panel">
+      <h2 class="wrap">{{ asset }}</h2>
+      {% if result.error %}<p role="status">{{ result.error }}</p>{% endif %}
+      {% if result.partial %}<p class="muted">Resultado parcial. Alguns arquivos ou ocorrências ficaram fora desta consulta.</p>{% endif %}
+      {% if result.matches %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Arquivo</th><th>Linha</th><th>Trecho</th></tr></thead>
+          <tbody>
+          {% for item in result.matches %}
+            <tr>
+              <td>{% if item.url %}<a href="{{ item.url }}">{{ item.file }}</a>{% else %}{{ item.file }}{% endif %}</td>
+              <td>{{ item.line }}</td>
+              <td><code class="description">{{ item.fragment }}</code></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% elif not result.error %}
+        <p>Nenhuma ocorrência encontrada nos arquivos consultados.</p>
+      {% endif %}
+    </section>
+  {% endfor %}
+{% endif %}
+{% endblock %}

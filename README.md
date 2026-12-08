@@ -1,0 +1,196 @@
+# DefectMy
+
+Plataforma interna de gestão de vulnerabilidades baseada no DefectDojo Community **3.5.400**, commit `e124099062ddb7fc91d2121071cac15875eace69`. A instalação carrega a extensão Django em `zenvi/`. A importação, a deduplicação, a triagem, as avaliações, a aceitação de risco e os SLAs usam os modelos e serviços nativos do DefectDojo.
+
+## Implantação em uma VPS Linux
+
+Com a VPS preparada e o `.env` configurado, execute na **raiz do DefectMy**:
+
+```bash
+docker compose up -d
+```
+
+O `compose.yaml` da raiz combina a base DefectDojo com a configuração do DefectMy. O Compose constrói as imagens, executa as migrações e inicia os serviços. Abra `https://SEU_DOMINIO/painel/` com o domínio de `ZENVI_DOMAIN`. O Okta é o modo padrão de login.
+
+### Preparar a VPS pela primeira vez
+
+Use Docker Engine com Docker Compose v2.24.4 ou superior. Clone o repositório privado com uma conta autorizada:
+
+```bash
+git clone URL_DO_REPOSITORIO defectmy
+cd defectmy
+git clone --depth 1 --branch 3.5.400 https://github.com/DefectDojo/django-DefectDojo.git defectdojo
+cp .env.example .env
+cp deploy/auth.env.example deploy/auth.env
+chmod 600 .env deploy/auth.env
+```
+
+Preencha `ZENVI_DOMAIN` com o DNS da VPS. Em uma instalação nova, gere valores independentes para `DD_DATABASE_PASSWORD` e `DD_SECRET_KEY` com `openssl rand -hex 32`. Use `openssl rand -hex 16` para `DD_CREDENTIAL_AES_256_KEY`, que precisa ter exatamente 32 caracteres. Guarde os três valores junto aos backups. Preencha `deploy/auth.env` se usar Okta. Cadastre as integrações pela Administração depois do primeiro acesso.
+
+Aponte o DNS para a VPS e libere as portas 80 e 443 para o Caddy obter e renovar o TLS. Para acesso pela rede corporativa, configure o proxy ou a VPN conforme o DNS e os certificados da empresa. `ZENVI_BIND_IP` permite vincular as portas a uma interface específica.
+
+Execute `docker compose up -d` e vincule o Super Admin ao Okta conforme a seção de login. Para uma demonstração em rede restrita sem Okta, configure `ZENVI_AUTH_MODE=local` no `.env` antes de subir. O usuário inicial vem de `DD_ADMIN_USER` e a senha gerada na primeira inicialização aparece em `docker compose logs initializer | grep -F 'Admin password:'`.
+
+### Acessar pelo IP privado em uma porta HTTPS específica
+
+No `.env`, informe o IP da VPS, sem `https://` e sem a porta. Se o IP estiver configurado em uma interface dessa própria VPS, use-o também em `ZENVI_BIND_IP`. Para uma demonstração com login por senha, use `ZENVI_AUTH_MODE=local`.
+
+```dotenv
+ZENVI_DOMAIN=192.0.2.10
+ZENVI_BIND_IP=192.0.2.10
+ZENVI_HTTPS_PORT=8080
+ZENVI_AUTH_MODE=local
+```
+
+Substitua o IP de exemplo pelo IP que você usa no navegador. Rode `docker compose up -d` e abra `https://192.0.2.10:8080/painel/` com o endereço real. O Compose publica a porta HTTPS selecionada e usa a mesma porta nos links e na origem de login. Quando `ZENVI_HTTPS_PORT` fica vazia, o acesso usa a porta 443.
+
+Para um IP privado, o Caddy emite um certificado pela sua CA interna. O navegador precisa confiar nessa CA ou receber um certificado confiável da infraestrutura corporativa. [HTTPS local do Caddy](https://caddyserver.com/docs/automatic-https#local-https)
+
+Se o navegador mostrar `ERR_SSL_PROTOCOL_ERROR`, confira o IP efetivo no Caddy com `docker compose exec -T caddy printenv ZENVI_DOMAIN`. Depois de atualizar o projeto, aplique o Caddyfile com `docker compose up -d --no-deps --force-recreate caddy`. Esse comando recria apenas o proxy. Consulte `docker compose logs --no-color --tail=60 caddy` se o erro continuar.
+
+### Atualizar uma instalação existente
+
+Na raiz do repositório:
+
+```bash
+git pull --ff-only
+docker compose up -d --force-recreate
+```
+
+O nome padrão do projeto Compose é `defectdojo`, o mesmo da instalação anterior pelo arquivo em `defectdojo/`. Se você já usava outro nome com `-p` ou `COMPOSE_PROJECT_NAME`, continue usando o mesmo nome para manter seus volumes. Preserve a senha atual do banco, as chaves e o `.env`. O comando recria os contêineres para carregar o código atualizado. Faça backup do PostgreSQL, da mídia e das chaves antes de migrar uma instalação com dados.
+
+## Login corporativo e logo
+
+Defina o nome exibido com `ZENVI_APP_NAME` e o caminho do painel com `ZENVI_URL_PREFIX` no `.env` da instalação. No painel, em **Administração → Aparência do login**, envie um PNG, JPEG ou WebP para personalizar o logo. O aplicativo normaliza o arquivo para PNG e o armazena no PostgreSQL.
+
+1. No Okta, crie uma integração **OIDC / Web Application** com o fluxo **Authorization Code** e atribua o aplicativo aos grupos autorizados. Registre exatamente `https://SEU_DOMINIO/login/okta/callback` como *Sign-in redirect URI*. O aplicativo usa Authorization Code com PKCE. [Authorization Code](https://developer.okta.com/docs/guides/implement-grant-type/authcode/main/) · [PKCE](https://developer.okta.com/docs/guides/implement-grant-type/authcodepkce/main/)
+2. Em `deploy/auth.env`, informe o issuer da sua organização (sem barra final), o Client ID e o Client Secret. O issuer pode ser o servidor da organização ou um servidor de autorização personalizado. Mantenha `ZENVI_AUTH_MODE=okta` no `.env`. [Servidores de autorização do Okta](https://developer.okta.com/docs/concepts/auth-servers/)
+3. Após iniciar o Compose, associe o identificador OIDC `sub` do seu usuário Okta ao Super Admin criado pelo inicializador. Substitua os dois valores do exemplo.
+
+```bash
+docker compose exec -T uwsgi python manage.py zenvi_link_okta --username admin --subject SUB_DO_USUARIO
+```
+
+Para os usuários seguintes, o Super Admin pode criar a conta, atribuir o perfil e o squad, e adicionar a identidade em **Administração → Identidades Okta**. A associação usa issuer e `sub`; o e-mail do Okta não concede acesso automaticamente. Em modo Okta, a tela só oferece o login corporativo e as sessões locais anteriores deixam de ser válidas. O botão **Sair** encerra a sessão do DefectMy. O modo `local` permite testar o aplicativo sem um tenant Okta.
+
+## Perfis e fluxo de trabalho
+
+| Perfil | Acesso |
+| --- | --- |
+| Super Admin | Plataforma completa, gestão de usuários e perfis, triagem e SLAs no DefectDojo nativo |
+| Admin | Visão completa dos achados cadastrados no DefectMy e configuração de APIs, ativos, fontes de relatórios e vínculos |
+| Gerente | Painel executivo e exportação dos indicadores agregados |
+| Product Manager / Tech Leader | Repositórios dos squads atribuídos |
+| SRE | Achados classificados como infraestrutura/IaC, relatórios de ativos de rede e achados em arquivos `.yaml` ou `.yml` |
+| DEV | Repositórios dos squads, repositórios explícitos e caminhos de grupo ou organização atribuídos |
+
+O Super Admin cria a conta no DefectDojo em `/user/add` e associa um perfil pelo menu **Administração**. Para DEV, um grupo por linha usa o formato `nome-da-conexao:empresa/grupo` e cobre os subgrupos dessa conexão. A extensão aplica o mesmo escopo na consulta, no acesso direto a achados e na exportação. As rotas nativas de triagem ficam disponíveis para o Super Admin. Cadastre os ativos na extensão para incluir produtos nativos que já tenham histórico.
+
+Em **Administração**, atribua o squad, o tipo interno ou externo e as tags de ambiente ao ativo. Informe tecnologias e tags como texto, por exemplo `produção, stage, homologação`. Linguagens vêm da API do GitLab. Em **Painel**, escolha os filtros e as colunas, aplique e salve o painel com um nome. No DefectDojo, crie os prazos em `/sla_config` e associe a configuração ao produto correspondente. O painel usa o prazo nativo, a data de mitigação e a idade desde a detecção para achados abertos.
+
+### Ver como
+
+O Super Admin pode abrir **Ver como** no topo do painel e selecionar uma conta ativa com perfil cadastrado. O painel usa as mesmas permissões, squads e repositórios dessa conta. Durante a visualização, as alterações ficam bloqueadas. Use **Voltar ao Super Admin** para sair da visualização, mantendo sua sessão.
+
+## Calendário, avaliações e avisos
+
+Na aba **Avaliações**, consulte os antigos Engagements por ativo e squad. Super Admin, Admin e líderes de squad podem cadastrar uma avaliação pelo formulário curto. O Super Admin pode abrir a avaliação correspondente no DefectDojo.
+
+Na aba **Calendário**, filtre por mês, dia, squad e evento. Os prazos vêm do SLA nativo, e o evento de CVE crítico usa a data de detecção do achado. Para criar um plano, use o link no evento ou na página da vulnerabilidade. Informe responsável, prazo, etapas e status. Ao concluir o plano, o DefectMy registra a data de conclusão.
+
+### Destinatários e criação de regras
+
+1. Cadastre o e-mail dos usuários e selecione **Responsáveis pelos avisos** na administração do squad. Quando a lista está vazia, o sistema usa os líderes do squad com e-mail cadastrado. Responsáveis por planos abertos do achado também recebem o aviso se ainda estiverem no escopo do ativo.
+2. Abra **Avisos → Nova regra** e selecione um squad, um evento e a severidade mínima. As opções são SLA a vencer, SLA vencido, novo achado e CVE crítico detectado. Ajuste a data inicial e a antecedência conforme o período de interesse.
+3. Marque e-mail e/ou escolha um destino de chat. Para chat, indique o provedor, o nome e a variável de ambiente do webhook. Use uma regra por destino de chat quando houver mais de um.
+4. Edite o assunto e o corpo da mensagem. As variáveis disponíveis são `{nome}`, `{email}`, `{squad}`, `{ativo}`, `{achado}`, `{severidade}`, `{cves}`, `{prazo}`, `{dias}`, `{evento}` e `{link}`. Nos e-mails, nome e endereço são preenchidos por destinatário. No chat, o texto inclui os nomes e omite os endereços.
+5. Use **Prévia dos avisos** para conferir os achados elegíveis e o texto. A prévia pode ser usada com a regra pausada e não efetua envios.
+
+### Habilitar envio na VPS
+
+Copie `deploy/notifications.env.example` para `deploy/notifications.env` e restrinja a leitura desse arquivo. Para e-mail, configure `DD_EMAIL_URL` com o SMTP da empresa e `ZENVI_ALERT_FROM` com o remetente. Codifique caracteres especiais da senha no URL. Para chat, salve cada webhook em sua variável `ZENVI_CHAT_...`. Use um webhook de entrada do Slack ou um fluxo do Teams Workflows que receba o campo `text` e publique no chat selecionado. [Slack Incoming Webhooks](https://api.slack.com/messaging/webhooks) · [Microsoft Teams Workflows](https://learn.microsoft.com/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+
+Defina `ZENVI_ALERTS_ENABLED=true` no `.env`, aplique as migrações e recrie os serviços da aplicação. Com o worker e o Celery Beat em execução, as regras ativas são avaliadas a cada dez minutos. O histórico em **Avisos** registra o número do evento, o canal, o destino e o estado. Quando o provedor aceita a mensagem, o horário aparece no calendário. Quando o provedor deixa a entrega sem confirmação, o sistema preserva esse estado para evitar duplicidade.
+
+Para consultar a prévia pelo terminal, execute o comando abaixo. A opção `--send` é reservada para disparo explícito. Para repetir somente falhas definitivas de uma regra elegível, use `--rule ID --send --retry-failed`.
+
+```bash
+docker compose exec -T celeryworker python manage.py zenvi_alerts
+```
+
+## Configuração das integrações
+
+Em **Administração → Conexões**, crie uma conexão, escolha o provedor e preencha os campos de credencial. Admins e Super Admins podem manter essas conexões. O DefectMy guarda as credenciais criptografadas no PostgreSQL e mostra somente se estão cadastradas. A mesma chave do servidor deve acompanhar os backups. Conexões legadas ainda leem as variáveis existentes até você cadastrar as credenciais pela tela.
+
+Para a PoC do GitLab, escolha **GitLab**, preencha **Token ou chave de API** com um token de leitura do projeto e informe a origem e o caminho completo em **Opções**. Use, por exemplo:
+
+```json
+{"base_url": "https://gitlab.com", "projects": ["empresa/grupo/meu-projeto"]}
+```
+
+Para sincronizar os projetos ativos de um grupo e seus subgrupos, use `groups` com o caminho completo. Cadastre um token do grupo com papel **Reporter** e escopos `read_api` e `read_repository`. Guarde o token na conexão e use nomes fictícios nos exemplos versionados. [Tokens de grupo do GitLab](https://docs.gitlab.com/user/group/settings/group_access_tokens/) Para um GitLab próprio, o Super Admin autoriza primeiro a origem HTTPS em **Administração → Origens autorizadas de integração**. Depois, selecione a conexão e use **Sincronizar conexões selecionadas**. Confira a última execução na lista e abra **Repositórios**. Os Cards são issues GitLab identificadas pelo IID no projeto.
+
+| Conexão | Campos no DefectMy | Configuração |
+| --- | --- | --- |
+| Tenable Cloud | Identificador ou chave de acesso, chave secreta | Em fontes de **Redes**, informe o ID do scan e o parser `Tenable Scan`. Em fontes **WAS**, informe o UUID do ativo e o parser `Generic Findings Import`. |
+| Vanta | Identificador ou chave de acesso, chave secreta | Informe o Client ID e o Client Secret de uma aplicação com escopo de leitura. Crie um vínculo de risco com o ID do cenário e seu link. |
+| Movidesk | Token ou chave de API | Crie um vínculo com o ID e o link do ticket. |
+| Claude e Gemini | Token ou chave de API | Informe `{"model":"ID_DO_MODELO"}` nas opções. O resumo usa contagens agregadas. |
+
+### GitLab, CVEs e cobertura
+
+Na conexão GitLab, use as opções abaixo como modelo e ajuste o job e o caminho aos nomes usados na sua pipeline.
+
+```json
+{
+  "base_url": "https://gitlab.com",
+  "groups": ["empresa/produtos", "empresa/plataforma"],
+  "reports": [
+    {
+      "name": "dependencias",
+      "job": "dependency-scanning",
+      "path": "gl-dependency-scanning-report.json",
+      "parser": "GitLab Dependency Scanning Report",
+      "category": "sca"
+    }
+  ]
+}
+```
+
+O inventário inclui a branch principal, o último commit dessa branch, a última atualização de MR de qualquer status e os membros com acesso Owner, além das referências declaradas no `CODEOWNERS`. A configuração pode criar fontes automaticamente nos projetos em que o job aparecer. Para configurações específicas por repositório, cadastre uma fonte manualmente na administração.
+
+O job precisa expor o arquivo também em `artifacts:paths`. Para obter CVEs, a integração importa os achados existentes nesses artefatos a partir da pipeline bem-sucedida mais recente da branch principal. A data da última importação ajuda a conferir a cobertura. Para importar um relatório de outra execução, use **Enviar arquivo** na fonte. O encerramento por ausência é opcional por fonte e deve ser habilitado em relatórios completos. Uma exportação WAS sem achados para o UUID configurado exige conferência antes do encerramento em lote.
+
+### Vínculos e dados de avaliação
+
+- Registre os vínculos GitLab, Movidesk e Vanta junto aos achados. No Vanta e no Movidesk, a sincronização atualiza título e status. Informe o link do sistema para navegação direta.
+- Exporte o painel em `.xlsx` ou importe vínculos em **Importar vínculos**. A primeira aba deve começar, nesta ordem, com `finding_id`, `asset_id`, `tipo`, `titulo`, `url`, `conexao`, `id_externo`. Preencha exatamente um dos IDs internos. Use `gitlab`, `vanta`, `movidesk`, `scorecard`, `claude`, `excel` ou `other` na coluna de tipo.
+- Para OpenSSF Scorecard, crie uma fonte manual com o parser `OpenSSF Scorecard` e envie o JSON. Para outros scorecards e artefatos do Claude, registre um link privado no ativo ou no achado. O link preserva os controles de acesso do provedor.
+
+### Sincronização
+
+Na lista de conexões, use **Sincronizar conexões selecionadas** para executar pelo site. O comando de terminal continua disponível para agendamento. Substitua `admin` pelo usuário Super Admin definido na VPS. O argumento `--connection` permite escolher uma conexão. Para atualização periódica, agende este comando no cron ou no systemd da VPS.
+
+```bash
+docker compose exec -T uwsgi python manage.py zenvi_sync --actor admin
+```
+
+O comando usa um bloqueio do PostgreSQL para impedir duas sincronizações paralelas e registra o estado em **Conexões**. A sincronização coleta relatórios e referências existentes.
+
+## Busca de código e vazamentos
+
+**Busca de código** procura palavras ou frases literais, sem distinção de maiúsculas e minúsculas, na branch principal dos repositórios GitLab. Cada ocorrência mostra projeto, arquivo, linha e uma prévia com valores reconhecidos como sensíveis mascarados. O link abre o local no GitLab, sujeito às permissões do GitLab. A consulta segue os projetos e grupos configurados na conexão e o escopo de repositórios do usuário.
+
+- Use a **busca indexada** para consultar vários repositórios em lotes de até oito. Ela requer busca avançada ou exata habilitada no GitLab. O texto normal de contexto é enviado à API GitLab. [GitLab Search API](https://docs.gitlab.com/api/search/#scope-blobs)
+- Use a **busca direta** em um repositório quando a busca indexada estiver indisponível ou quando o termo for um possível segredo. Nesse modo, a frase fica no DefectMy e só o arquivo da branch é solicitado ao GitLab. A busca lê arquivos UTF-8 de até 256 KiB em um ZIP de até 12 MiB, sem extrair arquivos em disco. Resultados parciais ficam identificados. [GitLab Repositories API](https://docs.gitlab.com/api/repositories/)
+- A tela **Vazamentos** mostra os achados já importados de `Gitleaks Scan`, `GitLab Secret Detection Report` e `Trufflehog Scan`, com filtros para AWS e achados abertos. Uma fonte GitLab pode importar um artefato existente. Para importação manual, cadastre uma fonte com o parser correspondente e envie o relatório. Nas novas importações, esses parsers descartam credenciais, trechos brutos e mensagens de commit. O armazenamento conserva a localização e dados úteis para triagem. No Gitleaks, gere um relatório JSON e mantenha o acesso a esse artefato restrito. [Documentação do Gitleaks](https://github.com/gitleaks/gitleaks)
+
+A busca consulta a versão atual da branch principal. Para uma exposição removida da branch, consulte o relatório histórico do scanner, que pode incluir o commit de origem. O DefectMy analisa os relatórios informados e mantém as permissões por repositório.
+
+## Referências
+
+- [Release do DefectDojo Community](https://github.com/DefectDojo/django-DefectDojo/releases/tag/3.5.400)
+- [API de artefatos GitLab](https://docs.gitlab.com/api/job_artifacts/)
+- [APIs de exportação Tenable VM e WAS](https://developer.tenable.com/docs/vm-and-was-integrations)
+- [Autenticação Vanta](https://developer.vanta.com/docs/quickstart/manage-vanta)
+- [API de tickets Movidesk](https://atendimento.movidesk.com/kb/pt-br/article/256/movidesk-ticket-api)

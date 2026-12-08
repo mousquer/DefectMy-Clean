@@ -1,0 +1,39 @@
+{% extends "admin/base_site.html" %}
+{% block extrahead %}
+  {{ block.super }}
+  {% if request.resolver_match.namespace == 'zenvi_admin' %}
+    {% include "zenvi/favicon.html" %}
+    <style>
+      #header { background: linear-gradient(130deg, #230d38, #55037f); color: white; }
+      #site-name .company-admin-brand { display: inline-flex; align-items: center; gap: .75rem; color: white; }
+      #header a:focus-visible { outline: 2px solid #fae392; outline-offset: 3px; }
+      div.breadcrumbs, .module h2, .module caption { background: #55037f; }
+      .preview-banner { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin: 1rem; }
+      .preview-banner button { background: #55037f; color: white; border: 0; border-radius: 4px; padding: .5rem .75rem; cursor: pointer; }
+      @media (max-width: 600px) {
+        #site-name .company-admin-brand { flex-wrap: wrap; justify-content: center; }
+      }
+    </style>
+  {% endif %}
+{% endblock %}
+{% block usertools %}
+  {% if request.resolver_match.namespace == 'zenvi_admin' and request.zenvi_preview %}
+    {% include "zenvi/preview_banner.html" %}
+  {% else %}
+    {{ block.super }}
+  {% endif %}
+{% endblock %}
+{% block branding %}
+  {% if request.resolver_match.namespace == 'zenvi_admin' %}
+    <div id="site-name">
+      <a class="company-admin-brand" href="{% url 'zenvi_admin:index' %}">
+        {{ site_header }}
+      </a>
+      {% if request.user.is_superuser %}
+        <a href="{% url 'zenvi:view_as' %}" style="margin-inline-start: .75rem; color: white">Ver como</a>
+      {% endif %}
+    </div>
+  {% else %}
+    {{ block.super }}
+  {% endif %}
+{% endblock %}

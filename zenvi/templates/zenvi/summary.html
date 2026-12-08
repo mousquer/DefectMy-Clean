@@ -1,0 +1,9 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Resumo executivo · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Resumo executivo</h1>
+<section class="panel">
+  <p class="muted">{{ provider.get_provider_display }} · Dados agregados do painel</p>
+  <div class="description">{{ summary }}</div>
+</section>
+{% endblock %}

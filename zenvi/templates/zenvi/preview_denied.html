@@ -1,0 +1,7 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Acesso restrito · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Acesso restrito</h1>
+<p>Esta operação está indisponível na visualização atual.</p>
+<p><a href="{% url 'zenvi:dashboard' %}">Voltar ao painel</a></p>
+{% endblock %}

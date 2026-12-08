@@ -1,0 +1,10 @@
+{
+	default_sni {$ZENVI_DOMAIN}
+}
+
+{$ZENVI_DOMAIN} {
+	encode zstd gzip
+	@operational path /uwsgi_health /nginx_health /nginx_status /django_metrics
+	respond @operational 404
+	reverse_proxy nginx:8080
+}

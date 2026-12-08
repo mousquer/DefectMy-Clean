@@ -1,0 +1,16 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Prévia de avisos · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:alert_rules' %}">Avisos</a></p>
+<h1>Prévia · {{ rule.name }}</h1>
+<p><a href="{% url 'zenvi_admin:zenvi_alertrule_change' rule.pk %}">Editar regra e mensagem</a></p>
+<p class="muted">Prévia dos achados elegíveis hoje. Variáveis: {{ fields|join:", " }}.</p>
+{% for notice in notices %}
+  <section class="panel">
+    <h2>{{ notice.subject }}</h2>
+    <p>{{ notice.channel_label }} · {{ notice.destination }}</p>
+    <div class="description">{{ notice.message }}</div>
+  </section>
+{% empty %}<p>Nenhum aviso elegível com os destinos e critérios atuais.</p>{% endfor %}
+{% if limited %}<p>Até 30 mensagens exibidas nesta prévia.</p>{% endif %}
+{% endblock %}

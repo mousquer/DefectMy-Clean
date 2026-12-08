@@ -1,0 +1,337 @@
+import json
+import os
+import re
+import time
+from urllib.parse import quote, urljoin, urlsplit
+from uuid import UUID
+
+import requests
+from django.core.exceptions import ValidationError
+
+MAX_REPORT_BYTES = 32 * 1024 * 1024
+GROUP_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+CVE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
+
+
+class IntegrationError(Exception):
+    """Safe to show in an integration status without credentials or response data."""
+
+
+class ResponseTooLarge(IntegrationError):
+    pass
+
+
+def secret(connection, name):
+    from .integration_credentials import read_credentials
+
+    try:
+        credentials = read_credentials(connection)
+    except (TypeError, ValueError) as exc:
+        raise IntegrationError("Não foi possível ler a credencial cadastrada.") from exc
+    if credentials is not None:
+        value = credentials.get(name)
+        if value:
+            return value
+        raise IntegrationError("Credencial incompleta. Atualize-a em Administração → Conexões.")
+    if connection.secret_name:
+        value = os.environ.get(f"{connection.secret_name}_{name}")
+        if value:
+            return value
+    raise IntegrationError("Cadastre a credencial em Administração → Conexões.")
+
+
+def origin(url):
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+            port = parsed.port
+            return f"https://{parsed.hostname}{f':{port}' if port and port != 443 else ''}"
+    except ValueError:
+        pass
+    return ""
+
+
+def https_link(url):
+    return url if isinstance(url, str) and origin(url) and len(url) <= 750 else ""
+
+
+def configured_origins(key, default=""):
+    return {entry.strip().rstrip("/") for entry in os.environ.get(key, default).split(",") if entry.strip()}
+
+
+def integration_origins(kind):
+    from .models import IntegrationOrigin
+
+    defaults = {
+        IntegrationOrigin.Kind.GITLAB: ("ZENVI_GITLAB_ORIGINS", "https://gitlab.com"),
+        IntegrationOrigin.Kind.ARTIFACT: ("ZENVI_ARTIFACT_ORIGINS", "https://storage.googleapis.com"),
+    }
+    return configured_origins(*defaults[kind]).union(
+        IntegrationOrigin.objects.filter(kind=kind).values_list("url", flat=True),
+    )
+
+
+def gitlab_project_in_scope(options, path):
+    return path in options.get("projects", []) or any(
+        path.startswith(f"{group}/") for group in options.get("groups", [])
+    )
+
+
+def validate_connection_options(provider, options):
+    accepted = {"gitlab": {"base_url", "groups", "projects", "reports"}, "claude": {"model"}, "gemini": {"model"}}
+    if set(options) - accepted.get(provider, set()):
+        raise ValidationError("Opção desconhecida. Use variáveis de ambiente para os segredos.")
+    if provider == "gitlab":
+        endpoint = options.get("base_url", "https://gitlab.com")
+        if not isinstance(endpoint, str) or origin(endpoint) != endpoint.rstrip("/") or not origin(endpoint):
+            raise ValidationError("Informe uma origem HTTPS do GitLab sem caminho.")
+        groups = options.get("groups", [])
+        projects = options.get("projects", [])
+        if not isinstance(groups, list) or not isinstance(projects, list) or not (groups or projects):
+            raise ValidationError("Informe pelo menos um grupo ou projeto GitLab.")
+        if any(
+            not isinstance(path, str) or not GROUP_PATH.fullmatch(path)
+            or any(part in {".", ".."} for part in path.split("/"))
+            for path in (*groups, *projects)
+        ) or any("/" not in project for project in projects):
+            raise ValidationError("Informe caminhos válidos de grupos e projetos, como empresa/repositorio.")
+        reports = options.get("reports", [])
+        if not isinstance(reports, list):
+            raise ValidationError("Informe uma lista de relatórios GitLab.")
+        required = {"name", "job", "path", "parser", "category"}
+        for report in reports:
+            if (
+                not isinstance(report, dict) or set(report) != required
+                or any(not isinstance(report[key], str) or not report[key] for key in required)
+                or not re.fullmatch(r"[a-z0-9_-]{1,80}", report["name"])
+                or len(report["job"]) > 255 or len(report["path"]) > 400 or len(report["parser"]) > 160
+                or report["category"] not in {"sca", "infra", "app", "scorecard"}
+            ):
+                raise ValidationError("Relatório GitLab exige name, job, path, parser e category.")
+    if provider in {"claude", "gemini"}:
+        model = options.get("model")
+        if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", model):
+            raise ValidationError("Informe o identificador do modelo.")
+
+
+class Client:
+    def __init__(self, base, headers=None):
+        self.base = base
+        self.headers = headers or {}
+
+    def request(
+        self, method, path, *, missing=False, download=False, timeout=(8, 45),
+        max_bytes=MAX_REPORT_BYTES, **kwargs,
+    ):
+        url = self.base + path
+        headers = {"Accept": "application/json", **self.headers}
+        try:
+            for _ in range(4):
+                with requests.request(
+                    method, url, headers=headers, stream=True, timeout=timeout,
+                    allow_redirects=False, **kwargs,
+                ) as response:
+                    if response.status_code == 404 and missing:
+                        return None, response.headers
+                    if response.is_redirect and download:
+                        destination = urljoin(url, response.headers["Location"])
+                        if origin(destination) == origin(url) and origin(url):
+                            url = destination
+                        elif origin(destination) in integration_origins("artifact"):
+                            url = destination
+                            headers = {"Accept": "application/octet-stream"}
+                        else:
+                            raise IntegrationError("Origem do redirecionamento de artefato fora da lista autorizada.")
+                        continue
+                    if not 200 <= response.status_code < 300:
+                        raise IntegrationError(f"Provedor respondeu HTTP {response.status_code}.")
+                    content = bytearray()
+                    for chunk in response.iter_content(chunk_size=65536):
+                        content.extend(chunk)
+                        if len(content) > max_bytes:
+                            raise ResponseTooLarge("A resposta ultrapassa o limite de tamanho da consulta.")
+                    return bytes(content), response.headers
+        except requests.RequestException as exc:
+            raise IntegrationError("Falha de rede na integração.") from exc
+        raise IntegrationError("Limite de redirecionamentos atingido.")
+
+    def json(self, path, method="GET", **kwargs):
+        body, headers = self.request(method, path, **kwargs)
+        try:
+            return (json.loads(body) if body else None), headers
+        except (ValueError, UnicodeError) as exc:
+            raise IntegrationError("O provedor retornou uma resposta JSON inválida.") from exc
+
+
+class GitLab(Client):
+    def __init__(self, connection):
+        base = connection.options.get("base_url", "https://gitlab.com").rstrip("/")
+        if base != origin(base) or base not in integration_origins("gitlab"):
+            raise IntegrationError("Origem do GitLab não autorizada pelo Super Admin.")
+        super().__init__(base, {"PRIVATE-TOKEN": secret(connection, "TOKEN")})
+
+    def pages(self, path, **params):
+        for page in range(1, 10_001):
+            rows, headers = self.json(path, params={**params, "page": page, "per_page": 100})
+            if not isinstance(rows, list):
+                raise IntegrationError("Lista inesperada na API GitLab.")
+            yield from rows
+            if headers.get("X-Next-Page") == "" or len(rows) < 100:
+                return
+        raise IntegrationError("Limite de páginas do GitLab atingido.")
+
+    def project_metadata(self, project):
+        api = f"/api/v4/projects/{int(project['id'])}"
+        branch = project.get("default_branch") or ""
+        commit = {}
+        codeowners = set()
+        if branch:
+            branch_data, _ = self.json(f"{api}/repository/branches/{quote(branch, safe='')}", missing=True)
+            commit = (branch_data or {}).get("commit", {})
+            for location in ("CODEOWNERS", "docs/CODEOWNERS", ".gitlab/CODEOWNERS"):
+                content, _ = self.request(
+                    "GET", f"{api}/repository/files/{quote(location, safe='')}/raw",
+                    params={"ref": branch}, missing=True,
+                )
+                if content is not None:
+                    for line in content.decode("utf-8", errors="replace").splitlines():
+                        rule = re.split(r"\s+#|^\s*#", line, maxsplit=1)[0]
+                        tokens = rule.split()
+                        candidates = tokens if rule.lstrip().startswith("[") else tokens[1:]
+                        codeowners.update(token for token in candidates if token.startswith("@"))
+                    break
+        languages, _ = self.json(f"{api}/languages")
+        merges, _ = self.json(
+            f"{api}/merge_requests",
+            params={"scope": "all", "order_by": "updated_at", "sort": "desc", "per_page": 1},
+            missing=True,
+        )
+        merge = merges[0] if merges else {}
+        owners = sorted(
+            member["username"] for member in self.pages(f"{api}/members/all") if member["access_level"] >= 50
+        )
+        return {
+            "default_branch": branch, "commit_sha": commit.get("id", ""),
+            "commit_at": commit.get("committed_date"), "commit_url": https_link(commit.get("web_url")),
+            "mr_at": merge.get("updated_at"), "mr_url": https_link(merge.get("web_url")),
+            "web_url": https_link(project.get("web_url")), "gitlab_path": project["path_with_namespace"],
+            "languages": languages or {}, "owners": owners, "codeowners": sorted(codeowners),
+        }
+
+    def latest_jobs(self, asset):
+        api = f"/api/v4/projects/{asset.gitlab_id}"
+        rows, _ = self.json(
+            f"{api}/pipelines", params={
+                "ref": asset.default_branch, "status": "success", "per_page": 1,
+                "order_by": "id", "sort": "desc",
+            },
+        )
+        if not rows:
+            return {}
+        jobs = self.pages(f"{api}/pipelines/{int(rows[0]['id'])}/jobs", scope="success")
+        return {job["name"]: job for job in jobs}
+
+    def artifact(self, asset, job_id, path):
+        parts = path.split("/")
+        if not path or any(part in {"", ".", ".."} for part in parts):
+            raise IntegrationError("Caminho do artefato GitLab inválido.")
+        route = f"/api/v4/projects/{asset.gitlab_id}/jobs/{int(job_id)}/artifacts/{quote(path, safe='/')}"
+        return self.request("GET", route, download=True)[0]
+
+    def issue(self, asset, iid):
+        data, _ = self.json(f"/api/v4/projects/{asset.gitlab_id}/issues/{int(iid)}")
+        return data["title"], data["state"], https_link(data.get("web_url"))
+
+
+class Tenable(Client):
+    def __init__(self, connection):
+        access_key = secret(connection, "ACCESS_KEY")
+        secret_key = secret(connection, "SECRET_KEY")
+        super().__init__("https://cloud.tenable.com", {"X-ApiKeys": f"accessKey={access_key}; secretKey={secret_key}"})
+
+    def poll(self, path, ready):
+        for _ in range(36):
+            data, _ = self.json(path)
+            status = data["status"].lower()
+            if status in ready:
+                if data.get("chunks_failed") or data.get("chunks_cancelled"):
+                    raise IntegrationError("A exportação Tenable tem partes incompletas.")
+                return data
+            if status in {"failed", "error", "cancelled", "canceled"}:
+                raise IntegrationError("A exportação Tenable falhou.")
+            time.sleep(5)
+        raise IntegrationError("A exportação Tenable não ficou disponível em três minutos.")
+
+    def network_report(self, scan_id):
+        path = f"/scans/{int(scan_id)}/export"
+        job, _ = self.json(path, method="POST", json={"format": "nessus"})
+        file_id = int(job["file"])
+        self.poll(f"{path}/{file_id}/status", {"ready"})
+        return self.request("GET", f"{path}/{file_id}/download")[0]
+
+    def was_findings(self):
+        path = "/was/v1/export/vulns"
+        data, _ = self.json(
+            path, method="POST", json={"include_unlicensed": True, "filters": {"state": ["OPEN", "REOPENED"]}},
+        )
+        job = UUID(data["export_uuid"])
+        status = self.poll(f"{path}/{job}/status", {"finished", "completed"})
+        for chunk_id in status["chunks_available"]:
+            rows, _ = self.json(f"{path}/{job}/chunks/{int(chunk_id)}")
+            if not isinstance(rows, list):
+                raise IntegrationError("Formato inesperado no lote Tenable WAS.")
+            yield from rows
+
+
+class Vanta(Client):
+    def __init__(self, connection):
+        super().__init__("https://api.vanta.com")
+        token, _ = self.json("/oauth/token", method="POST", json={
+            "client_id": secret(connection, "CLIENT_ID"), "client_secret": secret(connection, "CLIENT_SECRET"),
+            "scope": "vanta-api.all:read", "grant_type": "client_credentials",
+        })
+        self.headers["Authorization"] = f"Bearer {token['access_token']}"
+
+    def risk(self, identifier):
+        risk, _ = self.json(f"/v1/risk-scenarios/{quote(identifier, safe='')}")
+        risk = risk.get("results", risk)
+        return risk.get("name") or risk.get("title"), risk.get("status") or risk.get("treatmentStatus"), ""
+
+
+class Movidesk(Client):
+    def __init__(self, connection):
+        super().__init__("https://api.movidesk.com")
+        self.token = secret(connection, "TOKEN")
+
+    def ticket(self, identifier):
+        ticket, _ = self.json(
+            "/public/v1/tickets", params={"token": self.token, "id": identifier, "$select": "id,subject,status"},
+        )
+        return ticket.get("subject"), ticket.get("status"), ""
+
+
+def summarize(connection, statistics):
+    instructions = (
+        "Em português do Brasil, escreva um resumo executivo curto de gestão de vulnerabilidades. "
+        "Use exclusivamente os números informados, sem inventar causas ou prazos. "
+        "Destaque criticidade e SLA. Dados agregados: " + json.dumps(statistics)
+    )
+    model = connection.options["model"]
+    if connection.provider == "claude":
+        client = Client("https://api.anthropic.com", {
+            "x-api-key": secret(connection, "API_KEY"), "anthropic-version": "2023-06-01",
+        })
+        data, _ = client.json("/v1/messages", method="POST", json={
+            "model": model, "max_tokens": 500, "messages": [{"role": "user", "content": instructions}],
+        })
+        parts = data["content"]
+    else:
+        client = Client("https://generativelanguage.googleapis.com", {"x-goog-api-key": secret(connection, "API_KEY")})
+        data, _ = client.json(f"/v1beta/models/{quote(model, safe='')}:generateContent", method="POST", json={
+            "contents": [{"parts": [{"text": instructions}]}], "generationConfig": {"maxOutputTokens": 700},
+        })
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    result = "\n".join(part["text"] for part in parts if part.get("text") and not part.get("thought"))
+    if not result:
+        raise IntegrationError("O provedor não retornou texto para o resumo.")
+    return result[:8000]

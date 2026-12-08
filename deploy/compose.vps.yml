@@ -1,0 +1,87 @@
+x-zenvi-env: &zenvi-env
+  DJANGO_SETTINGS_MODULE: zenvi.settings
+  ZENVI_TIME_ZONE: "${ZENVI_TIME_ZONE:-America/Sao_Paulo}"
+  ZENVI_APP_NAME: "${ZENVI_APP_NAME:-DefectMy}"
+  ZENVI_URL_PREFIX: "${ZENVI_URL_PREFIX:-painel}"
+  ZENVI_AUTH_MODE: "${ZENVI_AUTH_MODE:-okta}"
+  ZENVI_ALERTS_ENABLED: "${ZENVI_ALERTS_ENABLED:-false}"
+  DD_ALLOWED_HOSTS: "${ZENVI_DOMAIN:?Configure ZENVI_DOMAIN no arquivo .env}"
+  DD_SITE_URL: "https://${ZENVI_DOMAIN}${ZENVI_HTTPS_PORT:+:${ZENVI_HTTPS_PORT:-}}"
+  DD_CSRF_TRUSTED_ORIGINS: "https://${ZENVI_DOMAIN}${ZENVI_HTTPS_PORT:+:${ZENVI_HTTPS_PORT:-}}"
+  DD_SECURE_PROXY_SSL_HEADER: "True"
+  DD_CSRF_COOKIE_SECURE: "True"
+  DD_SESSION_COOKIE_SECURE: "True"
+  DD_DATABASE_URL: "postgresql://defectdojo:${DD_DATABASE_PASSWORD:?Configure DD_DATABASE_PASSWORD no arquivo .env}@postgres:5432/defectdojo"
+  DD_SECRET_KEY: "${DD_SECRET_KEY:?Configure DD_SECRET_KEY no arquivo .env}"
+  DD_CREDENTIAL_AES_256_KEY: "${DD_CREDENTIAL_AES_256_KEY:?Configure DD_CREDENTIAL_AES_256_KEY no arquivo .env}"
+
+services:
+  nginx:
+    image: "zenvi/defectdojo-nginx:3.5.400"
+    pull_policy: build
+    ports: !reset []
+    restart: unless-stopped
+  uwsgi:
+    image: "zenvi/defectdojo-django:3.5.400"
+    pull_policy: build
+    env_file:
+      - path: ../deploy/integrations.env
+        required: false
+      - path: ../deploy/auth.env
+        required: false
+    environment: *zenvi-env
+    volumes:
+      - ../zenvi:/app/zenvi:ro
+    restart: unless-stopped
+  initializer:
+    image: "zenvi/defectdojo-django:3.5.400"
+    pull_policy: never
+    environment:
+      <<: *zenvi-env
+      DD_ADMIN_MAIL: "${DD_ADMIN_MAIL:-admin@${ZENVI_DOMAIN}}"
+    volumes:
+      - ../zenvi:/app/zenvi:ro
+  celeryworker:
+    image: "zenvi/defectdojo-django:3.5.400"
+    pull_policy: never
+    env_file:
+      - path: ../deploy/integrations.env
+        required: false
+      - path: ../deploy/notifications.env
+        required: false
+    environment: *zenvi-env
+    volumes:
+      - ../zenvi:/app/zenvi:ro
+    restart: unless-stopped
+  celerybeat:
+    image: "zenvi/defectdojo-django:3.5.400"
+    pull_policy: never
+    environment: *zenvi-env
+    volumes:
+      - ../zenvi:/app/zenvi:ro
+    restart: unless-stopped
+  postgres:
+    environment:
+      POSTGRES_USER: defectdojo
+      POSTGRES_DB: defectdojo
+      POSTGRES_PASSWORD: "${DD_DATABASE_PASSWORD}"
+    restart: unless-stopped
+  valkey:
+    restart: unless-stopped
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on: [nginx]
+    environment:
+      ZENVI_DOMAIN: "${ZENVI_DOMAIN}"
+    ports:
+      - "${ZENVI_BIND_IP:-0.0.0.0}:80:80"
+      - "${ZENVI_BIND_IP:-0.0.0.0}:${ZENVI_HTTPS_PORT:-443}:443"
+    volumes:
+      - ../deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - zenvi_caddy_data:/data
+      - zenvi_caddy_config:/config
+
+volumes:
+  zenvi_caddy_data: {}
+  zenvi_caddy_config: {}

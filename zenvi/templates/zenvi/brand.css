@@ -1,0 +1,19 @@
+:root {
+  color-scheme: light;
+  --ink: #23182c;
+  --muted: #584d62;
+  --line: #e3dbe9;
+  --paper: #fff;
+  --bg: #f8f6fa;
+  --primary: #55037f;
+  --primary-hover: #420363;
+  --link: #55037f;
+  --focus: #ab0766;
+  --border-input: #8b7c94;
+  --surface-accent: #f4eaf8;
+  --brand-dark: #230d38;
+  --brand-pink: #ec0886;
+  --brand-gold: #fae392;
+  --brand-gradient: linear-gradient(130deg, #230d38 8%, #480675 77%, #760d67);
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}

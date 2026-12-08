@@ -1,0 +1,36 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Vazamentos · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Vazamentos</h1>
+{% if configure %}<p><a href="{% url 'zenvi_admin:zenvi_scanfeed_add' %}">Configurar fonte de relatórios</a></p>{% endif %}
+<section class="panel">
+  <form method="get">
+    <div class="filters">
+      {% for field in form %}<div class="filter-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+    </div>
+    <button>Filtrar</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Possíveis exposições de credenciais</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Achado</th><th>Projeto</th><th>Arquivo e linha</th><th>Origem</th><th>Detecção</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td><a href="{% url 'zenvi:finding' row.id %}">{{ row.title }}</a></td>
+          <td>{{ row.project }}</td>
+          <td>{% if row.link %}<a href="{{ row.link }}">{{ row.path }}{% if row.line %}:{{ row.line }}{% endif %}</a>
+            {% elif row.path %}{{ row.path }}{% if row.line %}:{{ row.line }}{% endif %}
+            {% else %}Arquivo indisponível{% endif %}</td>
+          <td>{{ row.scanner }}</td><td>{{ row.date|date:"d/m/Y" }}</td>
+          <td>{% if row.open %}Aberto{% elif row.fixed %}Corrigido{% else %}Inativo{% endif %}</td>
+        </tr>
+        {% empty %}<tr><td colspan="6">Nenhum achado para os filtros selecionados.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,679 @@
+import json
+import os
+import re
+from datetime import timedelta
+from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
+from zipfile import ZipFile
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+from openpyxl import Workbook, load_workbook
+from PIL import Image
+
+from dojo.models import Development_Environment, Engagement, Finding, Product, Product_Type, Test, Test_Type
+
+from dojo.vulnerability.queries import finding_vulnerability_id_strings
+
+from .access import PREVIEW_SESSION_KEY
+from .alert_models import ActionPlan, AlertDelivery, AlertRule
+from .alerts import run_alerts
+from .code_search import archive_matches
+from .identity_models import LoginBranding, OktaIdentity
+from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, Membership, Reference, ScanFeed, Squad
+from .okta import SESSION_IDENTITY_KEY
+from .providers import GitLab, IntegrationError, secret, validate_connection_options
+from .sync import import_report, normalize_was, sync_gitlab
+from .tasks import synchronize_connections
+
+
+@override_settings(SECRET_KEY="defectzenvi-development-test-key")
+class DashboardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model().objects
+        cls.manager = users.create_user("gerente")
+        cls.admin = users.create_user("admin-zenvi")
+        cls.sre = users.create_user("sre")
+        cls.lead = users.create_user("lider")
+        cls.dev = users.create_user("dev")
+        cls.owner = users.create_superuser("dono", "dono@example.test")
+        cls.unassigned = users.create_user("sem-perfil", is_staff=True)
+        cls.group_a = Squad.objects.create(name="Squad A")
+        cls.group_b = Squad.objects.create(name="Squad B")
+        for user, role in (
+            (cls.manager, Membership.Role.MANAGER), (cls.admin, Membership.Role.ADMIN),
+            (cls.sre, Membership.Role.SRE), (cls.lead, Membership.Role.LEAD),
+        ):
+            Membership.objects.create(user=user, role=role)
+        cls.lead.membership.squads.add(cls.group_a)
+        Membership.objects.create(user=cls.dev, role=Membership.Role.DEV, gitlab_group_prefixes="principal:org/equipe")
+        asset_type = Product_Type.objects.create(name="Teste Zenvi")
+        connection = Connection.objects.create(name="principal", provider="gitlab", secret_name="TESTE")
+        other = Connection.objects.create(name="outra", provider="gitlab", secret_name="OUTRA")
+        environment, _ = Development_Environment.objects.get_or_create(name="Development")
+        parser, _ = Test_Type.objects.get_or_create(name="GitLab Dependency Scanning Report")
+        specifications = [
+            ("A", cls.group_a, connection, "org/equipe/a", "requirements.txt"),
+            ("B", cls.group_b, connection, "org/equipe-extra/b", "config.yaml"),
+            ("C", cls.group_b, other, "org/equipe/c", "main.py"),
+        ]
+        for label, squad, host, path, filename in specifications:
+            product = Product.objects.create(name=f"Produto {label}", prod_type=asset_type, description="Teste Zenvi.")
+            asset = Asset.objects.create(
+                product=product, squad=squad, connection=host, gitlab_path=path,
+                languages={"Python": 100}, environments="produção",
+            )
+            today = timezone.localdate()
+            engagement = Engagement.objects.create(
+                product=product, name="Teste", target_start=today, target_end=today,
+            )
+            test = Test.objects.create(
+                engagement=engagement, test_type=parser, environment=environment,
+                target_start=timezone.now(), target_end=timezone.now(),
+            )
+            finding = Finding.objects.create(
+                test=test, reporter_id=cls.owner.pk, title=f"Achado privado {label}",
+                description="Evidência de teste", severity="Critical", cve="CVE-2025-12345", file_path=filename,
+            )
+            setattr(cls, f"asset_{label.lower()}", asset)
+            setattr(cls, f"finding_{label.lower()}", finding)
+
+    def test_access_by_squad_group_and_connection(self):
+        for user in (self.lead, self.dev):
+            self.client.force_login(user)
+            page = self.client.get(reverse("zenvi:dashboard"), {"cve": "CVE-2025-12345", "language": "Python"})
+            self.assertContains(page, self.finding_a.title)
+            self.assertNotContains(page, self.finding_b.title)
+            self.assertNotContains(page, self.finding_c.title)
+            self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_b.pk])).status_code, 404)
+            self.assertEqual(self.client.get(reverse("view_finding", args=[self.finding_b.pk])).status_code, 403)
+            self.assertEqual(self.client.get("/api/v2/findings/").status_code, 403)
+
+    def test_manager_is_aggregate_only(self):
+        self.client.force_login(self.manager)
+        page = self.client.get(reverse("zenvi:dashboard"))
+        self.assertContains(page, "Painel executivo")
+        self.assertNotContains(page, self.finding_a.title)
+        self.assertContains(page, "Squad A")
+        self.assertEqual(self.client.get(reverse("zenvi:inventory")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_a.pk])).status_code, 403)
+        response = self.client.get(reverse("zenvi:export"))
+        workbook = load_workbook(BytesIO(response.content), read_only=True)
+        self.assertEqual(workbook.sheetnames, ["Resumo", "Squads"])
+        workbook.close()
+
+    def test_sre_sees_yaml_but_no_application_only_reports(self):
+        self.client.force_login(self.sre)
+        page = self.client.get(reverse("zenvi:dashboard"))
+        self.assertContains(page, self.finding_b.title)
+        self.assertNotContains(page, self.finding_a.title)
+        self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_a.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("zenvi:inventory")).status_code, 403)
+
+    def test_admin_configures_apis_and_super_admin_controls_access(self):
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("zenvi:dashboard")), self.finding_c.title)
+        self.assertEqual(self.client.get(reverse("zenvi_admin:zenvi_connection_add")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("zenvi_admin:zenvi_membership_add")).status_code, 403)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.get(reverse("zenvi_admin:zenvi_membership_add")).status_code, 200)
+        self.client.force_login(self.unassigned)
+        self.assertEqual(self.client.get(reverse("zenvi:dashboard")).status_code, 403)
+
+    def test_canonical_path_preserves_legacy_links_and_query(self):
+        self.client.force_login(self.owner)
+        self.assertEqual(reverse("zenvi:dashboard"), settings.LOGIN_REDIRECT_URL)
+        response = self.client.get("/zenvi/repositorios/?grupo=teste")
+        self.assertEqual(response.status_code, 308)
+        self.assertEqual(response["Location"], f"{reverse('zenvi:inventory')}?grupo=teste")
+
+    def test_view_as_uses_real_scope_and_preserves_the_owner_session(self):
+        start = reverse("zenvi:view_as")
+        stop = reverse("zenvi:view_as_stop")
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(start, {"profile": self.lead.membership.pk}).status_code, 403)
+        self.client.force_login(self.owner)
+        for user, visible, hidden in (
+            (self.lead, self.finding_a, self.finding_b),
+            (self.dev, self.finding_a, self.finding_c),
+            (self.sre, self.finding_b, self.finding_a),
+        ):
+            self.assertRedirects(self.client.post(start, {"profile": user.membership.pk}), reverse("zenvi:dashboard"))
+            self.assertEqual(self.client.session["_auth_user_id"], str(self.owner.pk))
+            page = self.client.get(reverse("zenvi:dashboard"))
+            self.assertContains(page, visible.title)
+            self.assertNotContains(page, hidden.title)
+            self.assertContains(page, "Visualizando como")
+            self.assertEqual(self.client.get(reverse("zenvi:finding", args=[hidden.pk])).status_code, 404)
+            self.assertEqual(self.client.get("/api/v2/findings/").status_code, 403)
+            self.assertEqual(self.client.post(reverse("zenvi:save"), {"name": "Prévia"}).status_code, 403)
+
+        self.assertEqual(self.client.post(start, {"profile": self.manager.membership.pk}).status_code, 302)
+        page = self.client.get(reverse("zenvi:dashboard"))
+        self.assertContains(page, "Painel executivo")
+        self.assertNotContains(page, reverse("zenvi:inventory"))
+        self.assertEqual(self.client.get(reverse("zenvi:inventory")).status_code, 403)
+
+        self.assertEqual(self.client.post(start, {"profile": self.admin.membership.pk}).status_code, 302)
+        admin_page = self.client.get(reverse("zenvi_admin:index"))
+        self.assertContains(admin_page, "Voltar ao Super Admin")
+        self.assertEqual(self.client.get(reverse("zenvi_admin:zenvi_membership_add")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("zenvi_admin:zenvi_connection_add"), {}).status_code, 403)
+        self.assertEqual(self.client.post(stop).status_code, 302)
+        self.assertNotIn(PREVIEW_SESSION_KEY, self.client.session)
+        self.assertEqual(self.client.get(reverse("zenvi_admin:zenvi_membership_add")).status_code, 200)
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_web_credentials_are_encrypted_and_never_rendered(self):
+        self.client.force_login(self.admin)
+        options = {"groups": ["org/equipe"]}
+        credential = "segredo-sintetico-para-verificacao"
+        add = reverse("zenvi_admin:zenvi_connection_add")
+        response = self.client.post(add, {
+            "name": "gitlab-poc", "provider": "gitlab", "enabled": "on",
+            "options": json.dumps(options), "credential_token": credential, "secret_name": "IGNORADO",
+        })
+        self.assertEqual(response.status_code, 302)
+        connection = Connection.objects.get(name="gitlab-poc")
+        stored = ConnectionCredential.objects.get(connection=connection)
+        self.assertEqual(connection.secret_name, "")
+        self.assertTrue(stored.encrypted_values.startswith("AES.2:"))
+        self.assertNotIn(credential, stored.encrypted_values)
+        self.assertEqual(GitLab(connection).headers["PRIVATE-TOKEN"], credential)
+
+        url = reverse("zenvi_admin:zenvi_connection_change", args=[connection.pk])
+        self.assertNotContains(self.client.get(url), credential)
+        self.assertEqual(self.client.post(url, {
+            "name": "gitlab-poc", "enabled": "on", "options": json.dumps(options), "provider": "movidesk",
+        }).status_code, 302)
+        connection.refresh_from_db()
+        self.assertEqual(connection.provider, "gitlab")
+        self.assertEqual(secret(connection, "TOKEN"), credential)
+        self.assertEqual(self.client.post(url, {
+            "name": "gitlab-poc", "enabled": "on", "options": json.dumps(options), "clear_credentials": "on",
+        }).status_code, 302)
+        self.assertFalse(ConnectionCredential.objects.filter(connection=connection).exists())
+        self.client.force_login(self.dev)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    @override_settings(DB_KEY="0123456789abcdef0123456789abcdef")
+    def test_trusted_origins_and_sync_actions_have_separate_permissions(self):
+        add_origin = reverse("zenvi_admin:zenvi_integrationorigin_add")
+        host = "https://gitlab.example.test"
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(add_origin, {"kind": "gitlab", "url": host}).status_code, 403)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.post(add_origin, {"kind": "gitlab", "url": host}).status_code, 302)
+        self.assertTrue(IntegrationOrigin.objects.filter(url=host, kind="gitlab").exists())
+
+        self.client.force_login(self.admin)
+        add_connection = reverse("zenvi_admin:zenvi_connection_add")
+        self.assertEqual(self.client.post(add_connection, {
+            "name": "gitlab-corporativo", "provider": "gitlab", "enabled": "on",
+            "credential_token": "sintetico-corporativo",
+            "options": json.dumps({"base_url": host, "groups": ["org/equipe"]}),
+        }).status_code, 302)
+        connection = Connection.objects.get(name="gitlab-corporativo")
+        self.assertEqual(GitLab(connection).base, host)
+        change = reverse("zenvi_admin:zenvi_connection_change", args=[connection.pk])
+        rejected = self.client.post(change, {
+            "name": connection.name, "enabled": "on",
+            "options": json.dumps({"base_url": "https://gitlab.com", "groups": ["org/equipe"]}),
+        })
+        self.assertContains(rejected, "Crie outra conexão")
+        list_url = reverse("zenvi_admin:zenvi_connection_changelist")
+        with patch("zenvi.admin.synchronize_connections.delay") as queue:
+            self.assertEqual(self.client.post(list_url, {
+                "action": "queue_sync", "_selected_action": [connection.pk],
+            }).status_code, 302)
+        queue.assert_called_once_with(self.admin.pk, [connection.pk])
+
+    def test_worker_rechecks_permissions_after_the_request_is_queued(self):
+        with patch("zenvi.integration_sync.run_sync") as run:
+            synchronize_connections(self.dev.pk, [self.asset_a.connection_id])
+            run.assert_not_called()
+            synchronize_connections(self.admin.pk, [self.asset_a.connection_id])
+            self.assertEqual(run.call_args.args[0].pk, self.admin.pk)
+            self.assertEqual(run.call_args.kwargs, {"ids": [self.asset_a.connection_id]})
+
+    def test_saved_dashboard_and_workbook_follow_permissions(self):
+        self.client.force_login(self.dev)
+        response = self.client.post(reverse("zenvi:save"), {
+            "name": "CVE", "columns": ["cves", "severity"], "cve": "CVE-2025-12345",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertContains(self.client.get(response.url), self.finding_a.title)
+        query = response.url.split("?", 1)[1]
+        workbook = load_workbook(BytesIO(self.client.get(f"{reverse('zenvi:export')}?{query}").content), read_only=True)
+        rows = list(workbook["Vulnerabilidades"].values)
+        self.assertEqual(len(rows), 2)
+        self.assertIn("CVE-2025-12345", rows[1])
+        workbook.close()
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(response.url).status_code, 404)
+
+    def test_import_and_reimport_use_native_gitlab_parser_and_sla(self):
+        feed = ScanFeed.objects.create(
+            name="sca", asset=self.asset_a, source=ScanFeed.Source.GITLAB, category=ScanFeed.Category.SCA,
+            scan_type="GitLab Dependency Scanning Report",
+        )
+        report = {
+            "vulnerabilities": [{
+                "id": "test-finding", "name": "Dependência de teste", "description": "Registro sintético.",
+                "severity": "Critical", "location": {
+                    "file": "requirements.txt", "dependency": {"package": {"name": "test-pkg"}, "version": "1.0"},
+                },
+                "identifiers": [
+                    {"type": "cve", "name": "CVE-2025-75001", "value": "CVE-2025-75001"},
+                    {"type": "cve", "name": "CVE-2025-75000", "value": "CVE-2025-75000"},
+                ],
+            }],
+            "dependency_files": [],
+        }
+        data = json.dumps(report).encode()
+        self.assertTrue(import_report(feed.pk, self.owner, "report.json", data, job_id=1))
+        self.assertFalse(import_report(feed.pk, self.owner, "report.json", data, job_id=1))
+        self.assertTrue(import_report(feed.pk, self.owner, "report.json", data, job_id=2))
+        feed.refresh_from_db()
+        findings = Finding.objects.filter(test=feed.test)
+        self.assertEqual(findings.count(), 1)
+        finding = findings.get()
+        self.assertEqual(
+            set(finding_vulnerability_id_strings(finding)),
+            {"CVE-2025-75000", "CVE-2025-75001"},
+        )
+        Reference.objects.create(
+            finding=finding, kind=Reference.Kind.VANTA, title="Risco de teste", url="https://vanta.example.test/risk",
+        )
+        self.client.force_login(self.owner)
+        page = self.client.get(reverse("zenvi:dashboard"), {"cve": "CVE-2025-75001", "columns": ["imported", "links"]})
+        self.assertContains(page, finding.title)
+        self.assertContains(page, "Risco de teste")
+        self.assertIsNotNone(finding.sla_expiration_date)
+        self.assertContains(page, "Última importação")
+
+    def test_was_adapter_keeps_cves_and_rejects_unknown_severity(self):
+        source = {
+            "finding_id": "fake-id", "severity": "HIGH", "url": "https://site.example.test",
+            "plugin": {"name": "Achado WAS", "cve": ["cve-2025-12345", "outro"]},
+        }
+        finding = normalize_was(source)
+        self.assertEqual(finding["severity"], "High")
+        self.assertEqual(finding["vulnerability_ids"], ["CVE-2025-12345"])
+        with self.assertRaises(IntegrationError):
+            normalize_was({**source, "severity": "Unknown"})
+
+    def test_gitlab_single_project_sync_and_search_use_the_exact_project_path(self):
+        path = "org/equipe/poc"
+        project = {"id": 219, "path_with_namespace": path, "default_branch": "main"}
+        options = {"projects": [path]}
+        validate_connection_options("gitlab", options)
+        connection = Connection.objects.create(name="gitlab-poc", provider="gitlab", options=options)
+        Asset.objects.filter(pk=self.asset_b.pk).update(connection=connection, gitlab_id=220)
+        Reference.objects.create(
+            asset=self.asset_b, kind=Reference.Kind.GITLAB, connection=connection, external_id="12",
+            title="Vínculo histórico fora do escopo", url="https://gitlab.com/org/equipe-extra/b/-/issues/12",
+        )
+
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.json.return_value = (project, {})
+            gitlab.project_metadata.return_value = {"gitlab_path": path, "default_branch": "main"}
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            gitlab.json.assert_called_once_with("/api/v4/projects/org%2Fequipe%2Fpoc", missing=True)
+            gitlab.pages.assert_not_called()
+            gitlab.latest_jobs.assert_not_called()
+            gitlab.issue.assert_not_called()
+        asset = Asset.objects.get(connection=connection, gitlab_id=219)
+        self.assertEqual(asset.gitlab_path, path)
+
+        self.client.force_login(self.owner)
+        url = reverse("zenvi:code_search")
+        data = {"phrase": "texto da demonstração", "method": "indexed", "asset": asset.pk}
+        with patch("zenvi.code_search.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.base = "https://gitlab.com"
+            gitlab.json.side_effect = [
+                (project, {}),
+                ([{
+                    "project_id": 219, "path": "README.md", "startline": 1, "ref": "main",
+                    "data": "texto da demonstração",
+                }], {}),
+            ]
+            self.assertContains(self.client.post(url, data), "README.md#L1")
+
+        options["projects"] = ["org/equipe/outro"]
+        Connection.objects.filter(pk=connection.pk).update(options=options)
+        with patch("zenvi.code_search.GitLab") as adapter:
+            adapter.return_value.json.return_value = (project, {})
+            self.assertContains(self.client.post(url, data), "O projeto mudou de escopo.")
+            self.assertEqual(adapter.return_value.json.call_count, 1)
+
+    def test_gitlab_sync_discovers_assets_and_tracks_feed_history(self):
+        connection = self.asset_a.connection
+        connection.options = {
+            "groups": ["org"],
+            "reports": [{
+                "name": "deps", "job": "sca", "path": "report.json",
+                "parser": "GitLab Dependency Scanning Report", "category": "sca",
+            }],
+        }
+        project = {"id": 218, "path_with_namespace": "org/equipe/novo"}
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.pages.return_value = iter([project])
+            gitlab.project_metadata.return_value = {
+                "gitlab_path": project["path_with_namespace"], "default_branch": "main",
+                "owners": ["dev"], "languages": {"Python": 100},
+                "mr_at": "2026-01-01T00:00:00+00:00",
+            }
+            gitlab.latest_jobs.return_value = {"sca": {"id": 10, "commit": {"id": "abc"}}}
+            gitlab.artifact.return_value = b'{"vulnerabilities": []}'
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            asset = Asset.objects.get(connection=connection, gitlab_id=218)
+            self.assertEqual(asset.owners, ["dev"])
+            self.assertEqual(asset.mr_at.year, 2026)
+            feed = ScanFeed.objects.get(asset=asset)
+            self.assertEqual(feed.last_job_id, 10)
+            self.assertEqual(feed.test.commit_hash, "abc")
+            gitlab.pages.return_value = iter([project])
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            self.assertEqual(gitlab.artifact.call_count, 1)
+            gitlab.pages.return_value = iter([])
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            asset.refresh_from_db()
+            self.assertFalse(asset.discoverable)
+
+    def test_workbook_import_stores_only_one_reference_on_retry(self):
+        self.client.force_login(self.admin)
+        workbook = Workbook()
+        workbook.active.append(["finding_id", "asset_id", "tipo", "titulo", "url", "conexao", "id_externo"])
+        workbook.active.append([self.finding_a.pk, None, "claude", "Artefato interno", "https://claude.ai/s/test"])
+        file = BytesIO()
+        workbook.save(file)
+        for _ in range(2):
+            response = self.client.post(
+                reverse("zenvi:references"), {"file": SimpleUploadedFile("links.xlsx", file.getvalue())},
+            )
+            self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.finding_a.zenvi_references.count(), 1)
+
+    def test_calendar_scopes_events_and_hides_email_addresses_from_team(self):
+        today = timezone.localdate()
+        rule = AlertRule.objects.create(
+            name="Prazo", squad=self.group_a, trigger=AlertRule.Trigger.SLA_DUE, send_email=True,
+        )
+        delivery = AlertDelivery.objects.create(
+            rule=rule, finding=self.finding_a, finding_key=self.finding_a.pk, event=rule.trigger,
+            occurrence=today, channel=AlertDelivery.Channel.EMAIL, destination_key="lead@example.test",
+            destination="lead@example.test", squad_name=self.group_a.name, finding_title=self.finding_a.title,
+            status=AlertDelivery.Status.SENT, sent_at=timezone.now(),
+        )
+        self.client.force_login(self.lead)
+        url = reverse("zenvi:calendar")
+        page = self.client.get(url, {"dia": today.isoformat()})
+        self.assertContains(page, "CVE-2025-12345")
+        self.assertContains(page, f"AV-{delivery.pk}")
+        self.assertNotContains(page, "lead@example.test")
+        self.assertNotContains(page, self.finding_b.title)
+        self.assertEqual(self.client.get(url, {"squad": self.group_b.pk}).status_code, 404)
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_plan_creation_and_completion_enforce_scope(self):
+        self.client.force_login(self.lead)
+        url = reverse("zenvi:plan_create", args=[self.finding_a.pk])
+        data = {
+            "title": "Atualizar dependência", "steps": "Preparar MR e validar.",
+            "due_on": timezone.localdate().isoformat(), "responsible": self.lead.pk,
+            "status": ActionPlan.Status.PLANNED,
+        }
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        plan = ActionPlan.objects.get(finding=self.finding_a)
+        edit = reverse("zenvi:plan", args=[plan.pk])
+        self.assertEqual(self.client.post(edit, {**data, "status": ActionPlan.Status.DONE}).status_code, 302)
+        plan.refresh_from_db()
+        self.assertIsNotNone(plan.completed_at)
+        self.assertContains(self.client.get(reverse("zenvi:calendar")), plan.title)
+        self.assertEqual(self.client.post(reverse("zenvi:plan_create", args=[self.finding_b.pk]), data).status_code, 404)
+
+    def test_assessments_create_and_redirect_legacy_views_without_pro_promotion(self):
+        self.client.force_login(self.owner)
+        today = timezone.localdate()
+        self.assertRedirects(
+            self.client.get(reverse("active_engagements")), f"{reverse('zenvi:assessments')}?status=ativa",
+            fetch_redirect_response=False,
+        )
+        self.assertNotContains(self.client.get(reverse("dashboard")), "Upgrade to Pro")
+        self.assertNotContains(self.client.get(reverse("support")), "Book a demo")
+        self.assertContains(self.client.get(reverse("zenvi:assessments")), self.asset_a.gitlab_path)
+        self.assertEqual(self.client.post(reverse("zenvi:assessment_new"), {
+            "asset": self.asset_a.pk, "name": "Revisão de dependências", "description": "Escopo de teste",
+            "start": today.isoformat(), "end": (today + timedelta(days=7)).isoformat(),
+        }).status_code, 302)
+        self.assertTrue(Engagement.objects.filter(name="Revisão de dependências", product_id=self.asset_a.product_id).exists())
+
+    @override_settings(ZENVI_ALERTS_ENABLED=True, ZENVI_ALERT_FROM="alerts@example.test", ZENVI_SMTP_CONFIGURED=True,
+                       EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_alert_preview_is_read_only_and_actual_dispatch_is_deduplicated(self):
+        self.lead.email = "responsavel@example.test"
+        self.lead.first_name = "Mariana"
+        self.lead.save(update_fields=["email", "first_name"])
+        self.group_a.alert_owners.add(self.lead)
+        rule = AlertRule.objects.create(
+            name="Novo CVE", squad=self.group_a, trigger=AlertRule.Trigger.CRITICAL, send_email=True,
+            chat_provider=AlertRule.ChatProvider.SLACK, chat_label="Segurança", webhook_variable="ZENVI_CHAT_TESTE",
+            enabled=True, message="{nome} ({email}) · {cves}", subject="{evento} · {squad}",
+        )
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("zenvi:alert_preview", args=[rule.pk]))
+        self.assertContains(page, "Mariana (responsavel@example.test)")
+        self.assertEqual(AlertDelivery.objects.count(), 0)
+        with patch.dict(os.environ, {"ZENVI_CHAT_TESTE": "https://hooks.slack.com/services/T/F/demo"}):
+            with patch("zenvi.alerts.requests.post") as post:
+                post.return_value.__enter__.return_value.status_code = 200
+                self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 2)
+                self.assertEqual(run_alerts()[AlertDelivery.Status.SENT], 0)
+                self.assertEqual(post.call_count, 1)
+                self.assertIn("Mariana", post.call_args.kwargs["json"]["text"])
+                self.assertNotIn("responsavel@example.test", post.call_args.kwargs["json"]["text"])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["responsavel@example.test"])
+        self.assertEqual(AlertDelivery.objects.filter(sent_at__isnull=False, finding=self.finding_a).count(), 2)
+
+    @override_settings(ZENVI_ALERTS_ENABLED=True)
+    def test_uncertain_webhook_delivery_is_never_retried_automatically(self):
+        rule = AlertRule.objects.create(
+            name="Críticos", squad=self.group_a, trigger=AlertRule.Trigger.FINDING,
+            minimum_severity=AlertRule.Severity.CRITICAL, chat_provider=AlertRule.ChatProvider.TEAMS,
+            chat_label="Segurança", webhook_variable="ZENVI_CHAT_TESTE", enabled=True,
+        )
+        with patch("zenvi.alerts.send_notice", return_value=(AlertDelivery.Status.UNKNOWN, "Falha de confirmação")) as send:
+            self.assertEqual(run_alerts(rule_id=rule.pk)[AlertDelivery.Status.UNKNOWN], 1)
+            self.assertEqual(run_alerts(rule_id=rule.pk, retry_failed=True)[AlertDelivery.Status.UNKNOWN], 0)
+            self.assertEqual(send.call_count, 1)
+        self.assertIsNone(AlertDelivery.objects.get(rule=rule).sent_at)
+
+    @override_settings(
+        ALLOWED_HOSTS=["192.0.2.10"],
+        CSRF_TRUSTED_ORIGINS=["https://192.0.2.10:8080"],
+        CSRF_COOKIE_SECURE=True,
+        ZENVI_AUTH_MODE="local",
+    )
+    def test_https_login_preserves_the_same_origin_referer_for_csrf(self):
+        password = "Passphrase!DaDemo25"
+        self.lead.set_password(password)
+        self.lead.save(update_fields=["password"])
+        browser = Client(enforce_csrf_checks=True)
+        url = reverse("zenvi-login")
+        host = "192.0.2.10:8080"
+        request_options = {"secure": True, "HTTP_HOST": host}
+        page = browser.get(url, **request_options)
+        self.assertContains(page, '<meta name="referrer" content="same-origin">', html=True)
+        token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', page.content.decode())[1]
+        credentials = {"username": self.lead.username, "password": password, "csrfmiddlewaretoken": token}
+
+        self.assertEqual(browser.post(url, credentials, **request_options).status_code, 403)
+        signed_in = browser.post(url, credentials, HTTP_REFERER=f"https://{host}{url}", **request_options)
+        self.assertRedirects(signed_in, reverse("zenvi:dashboard"), fetch_redirect_response=False)
+        self.assertEqual(browser.session["_auth_user_id"], str(self.lead.pk))
+
+    @override_settings(ZENVI_APP_NAME="Painel de Segurança")
+    def test_login_uses_the_configured_display_name(self):
+        response = self.client.get(reverse("zenvi-login"))
+        self.assertContains(response, "Entrar · Painel de Segurança")
+
+    def test_login_logo_upload_is_publicly_displayed_and_reencoded(self):
+        self.client.force_login(self.admin)
+        upload = BytesIO()
+        Image.new("RGB", (32, 16), "#0b635e").save(upload, format="JPEG")
+        response = self.client.post(reverse("zenvi_admin:zenvi_loginbranding_add"), {
+            "logo_upload": SimpleUploadedFile("logo.jpg", upload.getvalue(), content_type="image/jpeg"),
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(LoginBranding.objects.count(), 1)
+        self.client.logout()
+        self.assertContains(self.client.get(reverse("zenvi-login")), "Logo da empresa")
+        logo = self.client.get(reverse("zenvi-login-logo"))
+        self.assertEqual(logo["Content-Type"], "image/png")
+        self.assertEqual(Image.open(BytesIO(logo.content)).format, "PNG")
+
+    @override_settings(ZENVI_AUTH_MODE="okta", ZENVI_OKTA_ISSUER="https://zenvi.okta.example",
+                       ZENVI_OKTA_CLIENT_ID="client-zenvi", ZENVI_OKTA_CLIENT_SECRET="test-secret",
+                       SITE_URL="https://zenvi.example.test")
+    def test_okta_flow_validates_a_signed_id_token_and_requires_local_binding(self):
+        issuer = "https://zenvi.okta.example"
+        username = self.lead.username
+        identity = OktaIdentity.objects.create(user=self.lead, issuer=issuer, subject="00u-zenvi")
+        self.lead.set_password("senha-local-de-teste")
+        self.lead.save(update_fields=["password"])
+        login_url = reverse("zenvi-login")
+        page = self.client.get(login_url)
+        self.assertContains(page, "Entrar com Okta")
+        self.assertNotContains(page, 'name="password"')
+        self.assertContains(self.client.post(login_url, {
+            "username": username, "password": "senha-local-de-teste",
+        }), "Entrar com Okta", status_code=405)
+        self.client.force_login(self.lead)
+        self.assertEqual(self.client.get(reverse("zenvi:dashboard")).status_code, 302)
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_key = jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+        public_key["kid"] = "zenvi-signing"
+        metadata = {
+            "issuer": issuer, "authorization_endpoint": issuer + "/oauth2/v1/authorize",
+            "token_endpoint": issuer + "/oauth2/v1/token", "jwks_uri": issuer + "/oauth2/v1/keys",
+        }
+        claims = {}
+
+        def provider(url, method="GET", **kwargs):
+            if url.endswith(".well-known/openid-configuration"):
+                return metadata
+            if url == metadata["jwks_uri"]:
+                return {"keys": [public_key]}
+            self.assertEqual(url, metadata["token_endpoint"])
+            self.assertEqual(method, "POST")
+            self.assertEqual(kwargs["auth"], ("client-zenvi", "test-secret"))
+            self.assertEqual(kwargs["data"]["redirect_uri"], "https://zenvi.example.test/login/okta/callback")
+            self.assertGreaterEqual(len(kwargs["data"]["code_verifier"]), 43)
+            return {"id_token": jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": public_key["kid"]})}
+
+        with patch("zenvi.okta.fetch_json", side_effect=provider):
+            def request_token(subject, *, nonce_override=None, audience="client-zenvi"):
+                start = self.client.get(reverse("zenvi-okta-start"), {"next": "//evil.example"})
+                redirect_args = parse_qs(urlsplit(start.url).query)
+                self.assertEqual(redirect_args["code_challenge_method"], ["S256"])
+                now = int(timezone.now().timestamp())
+                claims.update({
+                    "sub": subject, "iss": issuer, "aud": audience, "iat": now, "exp": now + 300,
+                    "nonce": nonce_override or redirect_args["nonce"][0],
+                })
+                return self.client.get(reverse("zenvi-okta-callback"), {
+                    "code": "authorization-code", "state": redirect_args["state"][0],
+                })
+
+            self.assertEqual(request_token("unknown").status_code, 403)
+            self.assertEqual(request_token("00u-zenvi", nonce_override="wrong-nonce").status_code, 400)
+            self.assertEqual(request_token("00u-zenvi", audience="wrong-client").status_code, 400)
+            self.assertRedirects(request_token("00u-zenvi"), reverse("zenvi:dashboard"))
+            self.assertEqual(self.client.session[SESSION_IDENTITY_KEY], identity.pk)
+            self.assertEqual(self.client.get(reverse("change_password")).status_code, 403)
+            identity.delete()
+            self.assertEqual(self.client.get(reverse("zenvi:dashboard")).status_code, 302)
+
+    def test_code_search_respects_repository_scope_and_masks_snippets(self):
+        Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_id=101)
+        Asset.objects.filter(pk=self.asset_b.pk).update(gitlab_id=102)
+        self.asset_a.connection.options = {"groups": ["org"]}
+        self.asset_a.connection.save(update_fields=["options"])
+        self.client.force_login(self.lead)
+        url = reverse("zenvi:code_search")
+        secret = "AKIA" + "EXAMPLE" * 2 + "00"
+        with patch("zenvi.code_search.GitLab") as mock:
+            client = mock.return_value
+            client.base = "https://gitlab.com"
+            client.json.side_effect = [
+                ({"path_with_namespace": self.asset_a.gitlab_path, "default_branch": "main"}, {}),
+                ([
+                    {"project_id": 101, "path": "docs/exemplo.txt", "startline": 8, "ref": "main",
+                     "data": f"Outro texto\nJOSUE esta assim\nJOSUE esta assim, token = {secret}"},
+                    {"project_id": 102, "path": "outro.txt", "startline": 1, "ref": "main", "data": "JOSUE esta assim"},
+                ], {}),
+            ]
+            response = self.client.post(url, {"phrase": "josue esta assim", "method": "indexed", "asset": self.asset_a.pk})
+            self.assertContains(response, "JOSUE esta assim")
+            self.assertContains(response, "docs/exemplo.txt#L9")
+            self.assertContains(response, "[valor ocultado]")
+            self.assertNotContains(response, secret)
+            self.assertNotContains(response, "outro.txt")
+            response = self.client.post(url, {"phrase": secret, "method": "indexed", "asset": self.asset_a.pk})
+            self.assertContains(response, "use a busca direta")
+            self.assertNotContains(response, secret)
+            response = self.client.post(url, {"phrase": "qualquer termo", "method": "indexed", "asset": self.asset_b.pk})
+            self.assertContains(response, "Select a valid choice")
+            self.assertEqual(mock.call_count, 1)
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_archive_search_does_not_send_the_phrase_to_gitlab(self):
+        archive = BytesIO()
+        with ZipFile(archive, "w") as output:
+            output.writestr("repo-a/docs/runbook.txt", "abc\nJOSUE esta assim\ndef")
+            output.writestr("repo-a/docs/../../unsafe.txt", "JOSUE esta assim")
+            output.writestr("repo-a/blob.bin", b"\0JOSUE esta assim")
+        with patch("zenvi.code_search.GitLab") as mock:
+            client = mock.return_value
+            client.base = "https://gitlab.com"
+            client.request.return_value = (archive.getvalue(), {})
+            result = archive_matches(client, self.asset_a, "main", "JOSUE esta assim")
+            self.assertEqual([(row.file, row.line) for row in result.matches], [("docs/runbook.txt", 2)])
+            self.assertNotIn("JOSUE", str(client.request.call_args))
+
+    def test_leak_report_preserves_coordinates_and_discards_credential_and_raw_text(self):
+        feed = ScanFeed.objects.create(
+            name="gitleaks", asset=self.asset_a, source=ScanFeed.Source.MANUAL,
+            category=ScanFeed.Category.APP, scan_type="Gitleaks Scan",
+        )
+        marker = "SENSITIVE-EXAMPLE-TO-DISCARD"
+        data = json.dumps([{
+            "RuleID": "aws-access-token", "File": "deploy/example.env", "StartLine": 42,
+            "Commit": "a" * 40, "Secret": marker, "Match": marker, "Description": marker, "Message": marker,
+        }]).encode()
+        self.assertTrue(import_report(feed.pk, self.owner, "gitleaks.json", data))
+        feed.refresh_from_db()
+        finding = Finding.objects.get(test=feed.test)
+        self.assertEqual((finding.file_path, finding.line, finding.severity), ("deploy/example.env", 42, "Critical"))
+        self.assertNotIn(marker, f"{finding.title}\n{finding.description}")
+        self.client.force_login(self.lead)
+        response = self.client.get(reverse("zenvi:leaks"), {"aws": "on"})
+        self.assertContains(response, "deploy/example.env")
+        self.assertContains(response, ":42")
+        self.assertNotContains(response, marker)

@@ -1,0 +1,80 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Calendário · {{ security_app_name }}{% endblock %}
+{% block content %}
+<style>
+  .calendar-top{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1rem}
+  .calendar-top h2{margin:0;font-size:1.45rem}
+  .calendar-scroll{overflow-x:auto}
+  .month-grid{display:grid;grid-template-columns:repeat(7,minmax(105px,1fr));min-width:735px;border:1px solid var(--line);border-radius:.5rem;overflow:hidden}
+  .weekday,.calendar-day{padding:.5rem;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .weekday{background:var(--surface-accent);font-weight:700;color:var(--muted);font-size:.88rem}
+  .calendar-day{min-height:6rem;display:flex;flex-direction:column;gap:.22rem;color:var(--ink);text-decoration:none}
+  .calendar-day:hover{background:var(--bg)}.calendar-day.outside{background:var(--bg);color:var(--muted)}
+  .calendar-day[aria-current]{box-shadow:inset 0 0 0 2px var(--primary);background:var(--surface-accent)}
+  .day-label{font-weight:700}.day-count{display:block;width:fit-content;font-size:.78rem;border-radius:.28rem;padding:.15rem .35rem;background:#edf3f7;color:#243b58}
+  .day-count.critical{background:#fae9ea;color:#8e2435}.day-count.sla{background:#fff0d9;color:#783e04}.day-count.sent{background:#e0f2e9;color:#085446}
+  .day-count.plan{background:#e9ecfd;color:#303d83}.day-count.simulated{background:#eceaf3;color:#51446c}
+</style>
+<h1>Calendário</h1>
+<section class="panel" aria-label="Calendário mensal">
+  <div class="calendar-top">
+    <h2>{{ month_title }}</h2>
+    <nav class="actions" aria-label="Navegar entre meses">
+      {% if previous %}<a class="button secondary" href="{{ previous }}">Mês anterior</a>{% endif %}
+      <a href="{{ today_url }}">Hoje</a>
+      {% if next_month %}<a class="button secondary" href="{{ next_month }}">Próximo mês</a>{% endif %}
+    </nav>
+  </div>
+  <form method="get" class="actions" style="margin-bottom:1rem">
+    <input type="hidden" name="mes" value="{{ month }}">
+    <label for="calendar-squad">Squad</label>
+    <select id="calendar-squad" name="squad">
+      <option value="">Todos</option>
+      {% for squad in squads %}<option value="{{ squad.pk }}" {% if squad.pk == selected_squad %}selected{% endif %}>{{ squad }}</option>{% endfor %}
+    </select>
+    <label for="calendar-type">Evento</label>
+    <select id="calendar-type" name="tipo">
+      <option value="">Todos</option>
+      {% for key, label in event_types %}<option value="{{ key }}" {% if key == selected_kind %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button>Filtrar</button>
+  </form>
+  <div class="calendar-scroll">
+    <div class="month-grid" aria-label="{{ month_title }}">
+      <span class="weekday">Seg</span><span class="weekday">Ter</span><span class="weekday">Qua</span>
+      <span class="weekday">Qui</span><span class="weekday">Sex</span><span class="weekday">Sáb</span><span class="weekday">Dom</span>
+      {% for week in weeks %}
+        {% for cell in week %}
+          {% if cell.in_month %}
+          <a href="{{ cell.url }}#agenda" class="calendar-day" {% if cell.selected or cell.today %}aria-current="{% if cell.selected %}true{% else %}date{% endif %}"{% endif %}>
+            <time class="day-label" datetime="{{ cell.date|date:'Y-m-d' }}">{{ cell.date.day }}<span class="sr-only"> de {{ month_title }}</span></time>
+            {% for key,label,total in cell.counts %}<span class="day-count {{ key }}">{{ label }} · {{ total }}</span>{% endfor %}
+          </a>
+          {% else %}<div class="calendar-day outside" aria-hidden="true">{{ cell.date.day }}</div>{% endif %}
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+<section class="panel" id="agenda">
+  <div class="calendar-top">
+    <h2>{% if day %}Agenda de {{ day|date:"d/m/Y" }}{% else %}Agenda do mês{% endif %}</h2>
+    {% if day %}<a href="{{ month_url }}#agenda">Ver mês inteiro</a>{% endif %}
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Data</th><th>Evento</th><th>Descrição</th><th>Detalhes</th></tr></thead>
+      <tbody>
+      {% for item in page %}
+        <tr>
+          <td>{{ item.date|date:"d/m/Y" }}</td><td><span class="day-count {{ item.kind }}">{{ item.label }}</span></td>
+          <td>{% if item.url %}<a href="{{ item.url }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</td>
+          <td>{{ item.details }}{% if item.action %}<br><a href="{{ item.action }}">Criar plano de ação</a>{% endif %}</td>
+        </tr>
+      {% empty %}<tr><td colspan="4">Nenhum evento no período selecionado.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

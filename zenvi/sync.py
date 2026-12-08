@@ -1,0 +1,261 @@
+import hashlib
+import json
+from collections import defaultdict
+from pathlib import PurePosixPath
+from urllib.parse import quote
+from uuid import UUID
+
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from .models import Asset, Reference, ScanFeed
+from .providers import CVE, MAX_REPORT_BYTES, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope
+
+
+@transaction.atomic
+def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch=None, scan_date=None):
+    from dojo.importers.services import import_scan, reimport_scan
+    from dojo.models import Dojo_User, Engagement
+    from dojo.tools.factory import get_choices_sorted
+    from .importers import CompanyImporter, CompanyReImporter, reported_cves
+
+    if not data or len(data) > MAX_REPORT_BYTES:
+        raise IntegrationError("O relatório deve conter dados e ter no máximo 32 MiB.")
+    feed = ScanFeed.objects.select_for_update().get(pk=feed_id)
+    if not feed.enabled:
+        raise IntegrationError("A fonte de relatórios está desativada.")
+    if job_id is not None and feed.last_job_id is not None and job_id <= feed.last_job_id:
+        return False
+    if feed.scan_type not in {value for value, _label in get_choices_sorted()}:
+        raise IntegrationError("Parser desconhecido. Consulte os tipos de scan no DefectDojo.")
+    kind = feed.scan_type
+    digest = hashlib.sha256(kind.encode() + b"\0" + data).hexdigest()
+    if digest == feed.last_digest and feed.test_id and job_id is None:
+        return False
+    asset = feed.asset
+    actor = Dojo_User.objects.get(pk=user.pk)
+    options = {
+        "user": actor, "scan_file": SimpleUploadedFile(name, data), "scan_type": kind,
+        "test_title": f"Zenvi / {feed.name}", "close_old_findings": feed.close_missing,
+        "commit_hash": commit, "branch_tag": branch, "build_id": str(job_id) if job_id else None,
+        "scan_date": scan_date or timezone.now(), "deduplication_execution_mode": "sync",
+        "report_cves": reported_cves(kind, data),
+    }
+    if feed.test_id:
+        if feed.test.test_type.name != kind:
+            raise IntegrationError("Crie uma nova fonte de relatórios para usar outro parser.")
+        result = reimport_scan(test=feed.test, reimporter_class=CompanyReImporter, **options)
+    else:
+        today = timezone.localdate()
+        engagement, _ = Engagement.objects.get_or_create(
+            product_id=asset.product_id, name=f"Integração Zenvi / {feed.name}",
+            defaults={
+                "target_start": today, "target_end": today, "lead": actor,
+                "engagement_type": "CI/CD", "deduplication_on_engagement": False,
+            },
+        )
+        options["close_old_findings"] = False
+        result = import_scan(engagement=engagement, importer_class=CompanyImporter, **options)
+    feed.test = result.test
+    feed.last_digest = digest
+    if job_id is not None:
+        feed.last_job_id = job_id
+    feed.save(update_fields=["test", "last_digest", "last_job_id"])
+    return True
+
+
+@transaction.atomic
+def update_project(connection, project, metadata):
+    from dojo.models import Product, Product_Type
+
+    asset = Asset.objects.select_for_update().filter(connection=connection, gitlab_id=project["id"]).first()
+    if asset is None:
+        product_type, _ = Product_Type.objects.get_or_create(name="GitLab Zenvi")
+        product, _ = Product.objects.get_or_create(
+            name=f"GitLab {connection.pk}/{project['id']} · {project['path_with_namespace']}"[:255],
+            defaults={"prod_type": product_type, "description": "Repositório importado pela integração GitLab."},
+        )
+        asset = Asset(product=product, connection=connection, gitlab_id=project["id"])
+    for field, value in metadata.items():
+        setattr(asset, field, value)
+    asset.synced_at = timezone.now()
+    asset.discoverable = True
+    asset.save()
+    return asset
+
+
+def gitlab_projects(client, options):
+    for group in options.get("groups", []):
+        projects = client.pages(
+            f"/api/v4/groups/{quote(group, safe='')}/projects",
+            include_subgroups="true", with_shared="false", archived="false",
+        )
+        yield from (item for item in projects if item["path_with_namespace"].startswith(f"{group}/"))
+
+    for path in options.get("projects", []):
+        project, _ = client.json(f"/api/v4/projects/{quote(path, safe='')}", missing=True)
+        if not isinstance(project, dict) or project.get("path_with_namespace") != path:
+            raise IntegrationError(f"Projeto GitLab não encontrado no caminho configurado: {path}.")
+        if project.get("archived"):
+            raise IntegrationError(f"O projeto GitLab {path} está arquivado.")
+        yield project
+
+
+def sync_gitlab(connection, user):
+    client = GitLab(connection)
+    seen = set()
+    templates = connection.options.get("reports", [])
+    for project in gitlab_projects(client, connection.options):
+        if project["id"] in seen:
+            continue
+        seen.add(project["id"])
+        try:
+            asset = update_project(connection, project, client.project_metadata(project))
+            feeds = list(ScanFeed.objects.filter(asset=asset, enabled=True, source=ScanFeed.Source.GITLAB))
+            if not (feeds or templates) or not asset.default_branch:
+                continue
+            jobs = client.latest_jobs(asset)
+        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            Asset.objects.filter(connection=connection, gitlab_id=project["id"]).exclude(
+                gitlab_path=project["path_with_namespace"],
+            ).update(discoverable=False)
+            yield f"Projeto GitLab {project['id']}: {safe_message(exc)}"
+            continue
+        existing = set(ScanFeed.objects.filter(asset=asset).values_list("name", flat=True))
+        for template in templates:
+            if template["job"] not in jobs or template["name"] in existing:
+                continue
+            feed, created = ScanFeed.objects.get_or_create(
+                asset=asset, name=template["name"],
+                defaults={
+                    "source": ScanFeed.Source.GITLAB, "category": template["category"],
+                    "scan_type": template["parser"], "external_id": template["job"],
+                    "artifact_path": template["path"],
+                },
+            )
+            if created:
+                feeds.append(feed)
+        for feed in feeds:
+            try:
+                job = jobs.get(feed.external_id)
+                if not job:
+                    raise IntegrationError("Job ausente na última pipeline bem-sucedida.")
+                if feed.last_job_id and job["id"] <= feed.last_job_id:
+                    continue
+                report = client.artifact(asset, job["id"], feed.artifact_path)
+                import_report(
+                    feed.pk, user, PurePosixPath(feed.artifact_path).name, report,
+                    job_id=job["id"], commit=job.get("commit", {}).get("id"), branch=asset.default_branch,
+                    scan_date=parse_datetime(job.get("finished_at") or ""),
+                )
+            except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
+                yield f"Fonte {feed.pk}: {safe_message(exc)}"
+    Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen).update(discoverable=False)
+    yield from sync_references(connection, client)
+
+
+def safe_message(exc):
+    return str(exc) if isinstance(exc, IntegrationError) else "Dados, configuração ou relatório inválidos."
+
+
+def normalize_was(row):
+    plugin = row.get("plugin") or {}
+    severity = str(row.get("severity", "")).capitalize()
+    if severity not in {"Critical", "High", "Medium", "Low", "Info"}:
+        raise IntegrationError("Severidade inesperada no relatório WAS.")
+    if not row.get("finding_id") or not plugin.get("name"):
+        raise IntegrationError("Achado WAS sem ID ou nome do plugin.")
+    cves = plugin.get("cve") or plugin.get("cves") or []
+    cves = [cves] if isinstance(cves, str) else cves
+    finding = {
+        "title": plugin["name"],
+        "description": plugin.get("description") or plugin.get("synopsis") or plugin["name"],
+        "mitigation": plugin.get("solution") or "",
+        "severity": severity, "unique_id_from_tool": str(row["finding_id"]),
+        "dynamic_finding": True, "static_finding": False,
+        "vulnerability_ids": sorted({cve.upper() for cve in cves if CVE.fullmatch(cve)}),
+    }
+    url = row.get("url")
+    if isinstance(url, str) and url.startswith(("https://", "http://")):
+        finding["endpoints"] = [url]
+    if row.get("first_found"):
+        finding["date"] = row["first_found"]
+    return finding
+
+
+def sync_tenable(connection, user):
+    client = Tenable(connection)
+    feeds = ScanFeed.objects.filter(connection=connection, enabled=True)
+    for feed in feeds.filter(source=ScanFeed.Source.NETWORK):
+        try:
+            if feed.scan_type != "Tenable Scan":
+                raise IntegrationError('Configure "Tenable Scan" para relatórios de rede.')
+            report = client.network_report(feed.external_id)
+            import_report(feed.pk, user, "tenable.nessus", report)
+        except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
+            yield f"Fonte {feed.pk}: {safe_message(exc)}"
+
+    was_by_asset = defaultdict(list)
+    for feed in feeds.filter(source=ScanFeed.Source.WAS):
+        try:
+            if feed.scan_type != "Generic Findings Import":
+                raise IntegrationError('Configure "Generic Findings Import" para relatórios WAS.')
+            was_by_asset[str(UUID(feed.external_id))].append(feed)
+        except (IntegrationError, ValueError) as exc:
+            yield f"Fonte {feed.pk}: {safe_message(exc)}"
+    if not was_by_asset:
+        return
+    findings_by_asset = defaultdict(dict)
+    for row in client.was_findings():
+        asset = row.get("asset") or {}
+        identifier = str(asset.get("id") or asset.get("uuid") or "").lower()
+        if identifier in was_by_asset:
+            finding = normalize_was(row)
+            findings_by_asset[identifier][finding["unique_id_from_tool"]] = finding
+    for identifier, tenant_feeds in was_by_asset.items():
+        findings = findings_by_asset[identifier]
+        report = json.dumps({"findings": [findings[key] for key in sorted(findings)]}, sort_keys=True).encode()
+        for feed in tenant_feeds:
+            try:
+                if not findings and feed.close_missing:
+                    raise IntegrationError("Exportação sem achados para o UUID WAS. Confirme o ativo antes de encerrar.")
+                import_report(feed.pk, user, "tenable-was.json", report)
+            except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
+                yield f"Fonte {feed.pk}: {safe_message(exc)}"
+
+
+def sync_references(connection, client=None):
+    clients = {"gitlab": GitLab, "vanta": Vanta, "movidesk": Movidesk}
+    client = client or clients[connection.provider](connection)
+    expected_kind = {
+        "gitlab": Reference.Kind.GITLAB, "vanta": Reference.Kind.VANTA, "movidesk": Reference.Kind.MOVIDESK,
+    }[connection.provider]
+    references = Reference.objects.filter(connection=connection, kind=expected_kind).exclude(external_id="")
+    references = references.select_related("asset", "finding__test__engagement")
+    for reference in references:
+        try:
+            if connection.provider == "gitlab":
+                asset = reference.asset
+                if asset is None:
+                    asset = Asset.objects.filter(product_id=reference.finding.test.engagement.product_id).first()
+                if not asset or asset.connection_id != connection.id or not asset.gitlab_id:
+                    raise IntegrationError("O vínculo GitLab exige um repositório da mesma conexão.")
+                if not asset.discoverable or not gitlab_project_in_scope(connection.options, asset.gitlab_path):
+                    continue
+                title, status, link = client.issue(asset, reference.external_id)
+            elif connection.provider == "vanta":
+                title, status, link = client.risk(reference.external_id)
+            else:
+                title, status, link = client.ticket(reference.external_id)
+            if title:
+                reference.title = str(title)[:255]
+            if link:
+                reference.url = link
+            reference.status = str(status or "")[:100]
+            reference.checked_at = timezone.now()
+            reference.save(update_fields=["title", "url", "status", "checked_at"])
+        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            yield f"Vínculo {reference.pk}: {safe_message(exc)}"

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% load display_tags %}
+{% block add_css_before %}
+  {{ block.super }}
+  <script>
+    document.title = document.title.replace(/\bDefectDojo$/, "{{ security_app_name|escapejs }}");
+  </script>
+{% endblock %}
+{% block dojo_css %}
+  {{ block.super }}
+  {% include "zenvi/favicon.html" %}
+{% endblock %}
+{% block add_styles %}
+  {{ block.super }}
+  #dd-sidebar .dd-logo-bar { background: linear-gradient(130deg, #230d38, #55037f); }
+  #dd-sidebar .dd-logo-bar .company-name { color: white; font-size: .9rem; font-weight: 700; }
+  #dd-sidebar .dd-logo-bar a:focus-visible { outline: 2px solid #fae392; outline-offset: 3px; }
+{% endblock %}
+{% block header_logo %}
+  <a href="{% url 'zenvi:dashboard' %}" class="flex items-center gap-2">
+    <span class="company-name">{{ security_app_name }}</span>
+  </a>
+{% endblock %}
+{% block support-tab %}
+  <a href="{% url 'zenvi:calendar' %}" class="flex items-center gap-3 px-4 py-2 transition-colors">
+    <i class="fa-solid fa-calendar-days w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+    <span>Calendário</span>
+  </a>
+  <a href="{% url 'support' %}" class="flex items-center gap-3 px-4 py-2 transition-colors">
+    <i class="fa-solid fa-life-ring w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+    <span>Ajuda</span>
+  </a>
+{% endblock %}
+{% block footer %}
+  <footer class="border-t border-border bg-frame py-8 mt-8">
+    <div class="text-center text-sm text-gray-500">
+      <p><a href="{% url 'zenvi:dashboard' %}">{{ security_app_name }}</a></p>
+      <p>
+        Baseado em <a href="{% dojo_docs_url %}">DefectDojo</a> {% dojo_version %} ({% dojo_current_hash %}).
+        <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/LICENSE.md">Licença BSD de 3 cláusulas</a> ·
+        <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/NOTICE">Avisos de dependências</a>
+      </p>
+      <p>&copy; 2015–{% now "Y" %} DefectDojo, Inc. DefectDojo é uma marca de DefectDojo, Inc.</p>
+    </div>
+  </footer>
+{% endblock %}

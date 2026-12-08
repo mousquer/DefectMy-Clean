@@ -1,0 +1,11 @@
+/.env
+/.env.*
+!/.env.example
+/deploy/*.env
+/deploy/*.env.*
+!/deploy/*.env.example
+/.zenvi-dev/
+/defectdojo/
+__pycache__/
+*.sqlite3
+*.dump

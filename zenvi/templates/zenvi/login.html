@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>Entrar · {{ security_app_name }}</title>
+  {% include "zenvi/favicon.html" %}
+  <style>
+    {% include "zenvi/brand.css" %}
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: clamp(1rem, 5vw, 4rem);
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.55 var(--font);
+    }
+    main {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      width: min(100%, 980px);
+      border: 1px solid var(--line);
+      border-radius: 1.5rem;
+      overflow: hidden;
+      background: var(--paper);
+      box-shadow: 0 24px 65px #230d381a;
+    }
+    .identity {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 3rem;
+      min-height: 455px;
+      padding: clamp(1.5rem, 5vw, 3.5rem);
+      background: var(--brand-gradient);
+      color: white;
+    }
+    .identity::before, .identity::after {
+      position: absolute;
+      z-index: -1;
+      content: "";
+      inset: auto auto -17rem 40%;
+      width: 32rem;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 1px solid #fae39269;
+      pointer-events: none;
+    }
+    .identity::after {
+      inset: auto auto -13rem 48%;
+      border-color: #ec0886a1;
+      box-shadow: 0 0 55px #ec088642;
+    }
+    .product { margin: 0; font-size: clamp(2rem, 4vw, 3.6rem); font-weight: 750; line-height: 1.1; letter-spacing: -.06em; }
+    .product-description { margin: .65rem 0 0; color: #f1dff9; }
+    .credentials { align-self: center; min-width: 0; padding: clamp(1.5rem, 5vw, 3.5rem); }
+    .custom-logo { display: block; max-width: 100%; max-height: 100px; width: fit-content; object-fit: contain; background: white; border-radius: .6rem; padding: .55rem .75rem; }
+    h1 { margin: 0 0 .55rem; font-size: 2rem; line-height: 1.2; letter-spacing: -.04em; }
+    p { margin: 0 0 1.15rem; }
+    .intro { color: var(--muted); }
+    label { display: block; font-weight: 650; margin-bottom: .25rem; }
+    input:not([type=hidden]) {
+      display: block;
+      width: 100%;
+      border: 1px solid var(--border-input);
+      border-radius: .6rem;
+      padding: .65rem;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
+    }
+    button, .button {
+      display: block;
+      width: 100%;
+      border: 0;
+      border-radius: .65rem;
+      padding: .75rem 1rem;
+      background: var(--primary);
+      color: white;
+      text-align: center;
+      text-decoration: none;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover, .button:hover { background: var(--primary-hover); }
+    .error, .errorlist { padding: .65rem .85rem; border-radius: .45rem; color: #8b2535; background: #fcecef; }
+    .errorlist { list-style: none; }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+    @media (max-width: 650px) {
+      main { grid-template-columns: minmax(0, 1fr); border-radius: 1rem; }
+      .identity { gap: 1.75rem; min-height: auto; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="identity" aria-label="{{ security_app_name }}">
+      {% if logo_version %}
+        <img class="custom-logo" src="{% url 'zenvi-login-logo' %}?v={{ logo_version }}" alt="Logo da empresa">
+      {% endif %}
+      <div>
+        <p class="product">{{ security_app_name }}</p>
+        <p class="product-description">Gestão interna de vulnerabilidades</p>
+      </div>
+    </section>
+    <section class="credentials" aria-labelledby="signin">
+      <h1 id="signin">Entrar</h1>
+      {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+      {% if okta_only %}
+        <p class="intro">Acesse com sua conta corporativa.</p>
+        <a class="button" href="{% url 'zenvi-okta-start' %}?next={{ next|urlencode }}">Entrar com Okta</a>
+      {% else %}
+        {{ form.non_field_errors }}
+        <form method="post" action="{% url 'zenvi-login' %}">
+          {% csrf_token %}
+          <p><label for="{{ form.username.id_for_label }}">Usuário</label>{{ form.username }}{{ form.username.errors }}</p>
+          <p><label for="{{ form.password.id_for_label }}">Senha</label>{{ form.password }}{{ form.password.errors }}</p>
+          <input type="hidden" name="next" value="{{ next }}">
+          <button>Entrar</button>
+        </form>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

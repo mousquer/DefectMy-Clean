@@ -1,0 +1,105 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{% if details %}Vulnerabilidades{% else %}Painel executivo{% endif %} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>{% if details %}Vulnerabilidades{% else %}Painel executivo{% endif %}</h1>
+<div class="metrics" aria-label="Indicadores">
+  {% for label, value in cards %}<div class="metric"><strong>{{ value }}</strong><span>{{ label }}</span></div>{% endfor %}
+</div>
+<section class="panel" aria-label="Filtros e painéis salvos">
+  {% if saved %}
+  <nav class="actions" aria-label="Painéis salvos">
+    {% for item in saved %}
+      <a href="?panel={{ item.id }}{% if executive %}&amp;view=executivo{% endif %}">{{ item.name }}</a>
+      {% if not request.zenvi_preview and item.id|stringformat:"s" == panel_name %}
+        <form method="post" action="{% url 'zenvi:delete' item.id %}">{% csrf_token %}<button class="secondary">Remover painel</button></form>
+      {% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+  <details {% if form.errors %}open{% endif %}>
+    <summary>Filtros{% if details %} e colunas{% endif %}</summary>
+    <form method="get" action="{% url 'zenvi:dashboard' %}">
+      {% if executive %}<input type="hidden" name="view" value="executivo">{% endif %}
+      {{ form.non_field_errors }}
+      <div class="filters">
+        {% for field in form %}
+          {% if field.name != "columns" %}
+            <div class="filter-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% if details and form.columns %}
+        <fieldset class="columns"><legend>Colunas da tabela</legend>{{ form.columns }}{{ form.columns.errors }}</fieldset>
+      {% endif %}
+      <div class="actions">
+        <button>Aplicar filtros</button>
+        <a href="{% url 'zenvi:dashboard' %}{% if executive %}?view=executivo{% endif %}">Limpar</a>
+      </div>
+    </form>
+  </details>
+  <div class="actions" style="margin-top:.8rem">
+    <a class="button secondary" href="{% url 'zenvi:export' %}{% if query %}?{{ query }}{% endif %}">Exportar Excel</a>
+    {% if configure and not request.zenvi_preview %}<a href="{% url 'zenvi:references' %}">Importar vínculos</a>{% endif %}
+    {% if ai_connections and not request.zenvi_preview %}
+      <form class="actions" method="post" action="{% url 'zenvi:summary' %}{% if query %}?{{ query }}{% endif %}">
+        {% csrf_token %}
+        <label for="id_connection">Provedor de IA</label>
+        <select name="connection" id="id_connection">{% for item in ai_connections %}<option value="{{ item.pk }}">{{ item.name }}</option>{% endfor %}</select>
+        <button class="secondary">Gerar resumo dos indicadores</button>
+      </form>
+    {% endif %}
+  </div>
+  {% if not request.zenvi_preview %}
+  <form class="actions" style="margin-top:.8rem" method="post" action="{% url 'zenvi:save' %}">
+    {% csrf_token %}
+    {% if executive %}<input type="hidden" name="view" value="executivo">{% endif %}
+    {% for key, value in save_values %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <label for="panel-name">Nome do painel</label>
+    <input id="panel-name" name="name" maxlength="80" required>
+    <button class="secondary">Salvar filtros atuais</button>
+  </form>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Vulnerabilidades abertas por squad</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Squad</th><th>Abertas</th><th>Críticas</th><th>SLA vencido</th></tr></thead>
+      <tbody>
+      {% for squad in squads %}
+        <tr><td>{{ squad.squad_name|default:"Sem squad" }}</td><td>{{ squad.total }}</td><td>{{ squad.critical }}</td><td>{{ squad.overdue }}</td></tr>
+      {% empty %}
+        <tr><td colspan="4">Nenhuma vulnerabilidade aberta para os filtros selecionados.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% if details %}
+<section class="panel">
+  <h2>Achados</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Vulnerabilidade</th><th>Ativo</th>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td><a href="{% url 'zenvi:finding' row.id %}">{{ row.title }}</a></td>
+          <td>{{ row.asset }}</td>
+          {% for key, value in row.cells %}
+            {% if key == "links" %}
+              <td>{% for ref in row.references %}{% if ref.url %}<a href="{{ ref.url }}">{{ ref.title }}</a>{% else %}{{ ref.title }}{% endif %}{% if not forloop.last %}<br>{% endif %}{% empty %}—{% endfor %}</td>
+            {% elif key == "severity" %}<td class="{{ row.severity }}">{{ value }}</td>
+            {% else %}<td>{{ value }}</td>{% endif %}
+          {% endfor %}
+        </tr>
+      {% empty %}
+        <tr><td colspan="{{ columns|length|add:2 }}">Nenhum achado para os filtros selecionados.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endif %}
+{% endblock %}

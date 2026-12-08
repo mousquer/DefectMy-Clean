@@ -1,0 +1,13 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{{ title }} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<section class="panel">
+  <p>{{ hint }}</p>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button>Enviar</button>
+  </form>
+</section>
+{% endblock %}

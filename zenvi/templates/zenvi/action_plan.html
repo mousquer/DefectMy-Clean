@@ -1,0 +1,20 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Plano de ação · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p class="muted"><a href="{% url 'zenvi:calendar' %}">Calendário</a> / <a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a></p>
+<h1>{% if plan %}{{ plan.title }}{% else %}Novo plano de ação{% endif %}</h1>
+<section class="panel">
+  {% if form %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button>Salvar plano</button>
+    </form>
+  {% else %}
+    <p>{{ plan.get_status_display }} · Prazo em {{ plan.due_on|date:"d/m/Y" }}</p>
+    <p>Responsável: {{ plan.responsible.get_full_name|default:plan.responsible.username|default:"Sem responsável" }}</p>
+    <div class="description">{{ plan.steps }}</div>
+  {% endif %}
+  {% if plan.completed_at %}<p style="margin-top:1rem">Concluído em {{ plan.completed_at|date:"d/m/Y H:i" }}.</p>{% endif %}
+</section>
+{% endblock %}

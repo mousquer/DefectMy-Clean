@@ -1,0 +1,9 @@
+# Mantém o nome usado quando o Compose era iniciado pelo arquivo em defectdojo/.
+name: defectdojo
+
+include:
+  - path:
+      - ./defectdojo/docker-compose.yml
+      - ./deploy/compose.vps.yml
+    project_directory: ./defectdojo
+    env_file: ./.env

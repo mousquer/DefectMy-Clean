@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+  <section class="rounded-lg border p-6">
+    <h1 class="text-xl font-semibold">Ajuda</h1>
+    <ul class="mt-4 list-disc pl-5">
+      <li><a href="{% url 'zenvi:calendar' %}">Calendário</a></li>
+      <li><a href="{% url 'zenvi:assessments' %}">Avaliações</a></li>
+      <li><a href="https://docs.defectdojo.com/en/open_source/">Documentação do DefectDojo Community</a></li>
+    </ul>
+  </section>
+{% endblock %}
