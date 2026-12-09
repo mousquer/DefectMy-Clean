@@ -59,6 +59,27 @@ docker compose up -d --force-recreate
 
 O nome padrão do projeto Compose é `defectdojo`, o mesmo da instalação anterior pelo arquivo em `defectdojo/`. Se você já usava outro nome com `-p` ou `COMPOSE_PROJECT_NAME`, continue usando o mesmo nome para manter seus volumes. Preserve a senha atual do banco, as chaves e o `.env`. O comando recria os contêineres para carregar o código atualizado. Faça backup do PostgreSQL, da mídia e das chaves antes de migrar uma instalação com dados.
 
+## Host e diagnóstico na VPS
+
+Entre como **Super Admin** e abra **Host**. A página atualiza CPU, memória RAM, disco da instalação e o estado dos serviços a cada cinco segundos enquanto está aberta. A CPU e a RAM são do Linux que executa o Docker. O disco corresponde ao sistema de arquivos do diretório do projeto, como em `df -h .` na VPS.
+
+O painel verifica conexões internas para Caddy, Nginx, Django/uWSGI, PostgreSQL e Valkey. O worker Celery precisa responder ao ping da fila e pode ficar sem resposta enquanto executa uma tarefa longa. O agendador Celery Beat publica um sinal próprio. O `initializer` registra o código da última execução. **Concluído · código 0** é o estado esperado. Use o terminal para confirmar o estado dos contêineres ou investigar quando o painel não estiver acessível.
+
+Na raiz do projeto, execute:
+
+```bash
+top                                                   # CPU, RAM e processos
+watch -n 2 'free -h; df -h / .'                        # RAM e espaço em disco
+watch -n 2 docker compose ps --all                     # Estado de todos os contêineres
+docker compose stats                                  # CPU e RAM por contêiner
+systemctl --failed                                    # Serviços Linux que falharam (systemd)
+docker compose logs -f --tail=100 initializer uwsgi   # Logs da inicialização e do Django
+```
+
+### Atualizar o monitoramento em uma VPS existente
+
+Execute `git pull --ff-only origin main` e `docker compose up -d` na raiz. Isso aplica a configuração do Compose que registra os estados. Depois confira `docker compose ps --all`. O painel faz somente leitura e usa verificações internas, sem acesso ao socket do Docker.
+
 ## Login corporativo e logo
 
 Defina o nome exibido com `ZENVI_APP_NAME` e o caminho do painel com `ZENVI_URL_PREFIX` no `.env` da instalação. No painel, em **Administração → Aparência do login**, envie um PNG, JPEG ou WebP para personalizar o logo. O aplicativo normaliza o arquivo para PNG e o armazena no PostgreSQL.

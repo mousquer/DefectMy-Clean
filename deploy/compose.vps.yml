@@ -5,6 +5,8 @@ x-zenvi-env: &zenvi-env
   ZENVI_URL_PREFIX: "${ZENVI_URL_PREFIX:-painel}"
   ZENVI_AUTH_MODE: "${ZENVI_AUTH_MODE:-okta}"
   ZENVI_ALERTS_ENABLED: "${ZENVI_ALERTS_ENABLED:-false}"
+  ZENVI_HOST_MONITORING: "true"
+  ZENVI_HOST_STATE_URL: "redis://valkey:6379/1"
   DD_ALLOWED_HOSTS: "${ZENVI_DOMAIN:?Configure ZENVI_DOMAIN no arquivo .env}"
   DD_SITE_URL: "https://${ZENVI_DOMAIN}${ZENVI_HTTPS_PORT:+:${ZENVI_HTTPS_PORT:-}}"
   DD_CSRF_TRUSTED_ORIGINS: "https://${ZENVI_DOMAIN}${ZENVI_HTTPS_PORT:+:${ZENVI_HTTPS_PORT:-}}"
@@ -36,11 +38,14 @@ services:
   initializer:
     image: "zenvi/defectdojo-django:3.5.400"
     pull_policy: never
+    entrypoint: ["/bin/sh", "/run/defectmy-initializer-status.sh"]
     environment:
       <<: *zenvi-env
       DD_ADMIN_MAIL: "${DD_ADMIN_MAIL:-admin@${ZENVI_DOMAIN}}"
+      ZENVI_INITIALIZER_TARGET: "${DD_DATABASE_HOST:-postgres}:${DD_DATABASE_PORT:-5432}"
     volumes:
       - ../zenvi:/app/zenvi:ro
+      - ../deploy/initializer-status.sh:/run/defectmy-initializer-status.sh:ro
   celeryworker:
     image: "zenvi/defectdojo-django:3.5.400"
     pull_policy: never

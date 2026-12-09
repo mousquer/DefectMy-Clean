@@ -1,0 +1,126 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Host · {{ security_app_name }}{% endblock %}
+{% block content %}
+<style>
+  .host-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .host-heading h1 { margin: 0; }
+  .host-resource { margin: 0; }
+  .host-resource h2 { margin-bottom: .45rem; }
+  .host-resource strong { display: block; font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+  .host-resource small { display: block; min-height: 1.4rem; }
+  .host-resource meter { display: block; width: 100%; height: .85rem; margin-top: .55rem; accent-color: var(--primary); }
+  .host-resource meter[hidden], #host-refresh[hidden] { display: none; }
+  .host-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .85rem; margin-bottom: 1.25rem; }
+  .host-badge { display: inline-block; padding: .15rem .55rem; border-radius: .3rem; color: var(--muted); background: #f0edf2; font-weight: 650; }
+  .host-badge[data-state=ok] { color: #085446; background: #e0f2e9; }
+  .host-badge[data-state=error] { color: #8e2435; background: #fae9ea; }
+  .host-badge[data-state=pending] { color: #783e04; background: #fff0d9; }
+</style>
+<div id="host-monitor" data-status-url="{% url 'zenvi:host_status' %}">
+  <div class="host-heading">
+    <h1>Host</h1>
+    <button type="button" class="secondary" id="host-refresh" hidden>Atualizar agora</button>
+  </div>
+  <p class="muted" id="host-updated">Atualização automática a cada 5 segundos.</p>
+  <noscript><p>Ative o JavaScript para acompanhar as medições ao vivo.</p></noscript>
+  <section class="host-grid" aria-label="Recursos do host">
+    <article class="panel host-resource" data-metric="cpu">
+      <h2>CPU</h2><strong data-value>—</strong><small class="muted">Uso total da CPU do Linux</small>
+      <meter value="0" max="100" aria-label="Uso de CPU" hidden></meter>
+    </article>
+    <article class="panel host-resource" data-metric="memory">
+      <h2>Memória RAM</h2><strong data-value>—</strong><small class="muted" data-detail></small>
+      <meter value="0" max="100" aria-label="Uso de memória" hidden></meter>
+    </article>
+    <article class="panel host-resource" data-metric="disk">
+      <h2>Disco da instalação</h2><strong data-value>—</strong><small class="muted" data-detail></small>
+      <meter value="0" max="100" aria-label="Uso de disco" hidden></meter>
+    </article>
+  </section>
+  <section class="panel">
+    <h2>Serviços</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Serviço</th><th scope="col">Estado</th><th scope="col">Verificação</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Caddy</th><td><span class="host-badge" data-service="caddy">—</span></td><td>Porta HTTPS interna</td></tr>
+          <tr><th scope="row">Nginx</th><td><span class="host-badge" data-service="nginx">—</span></td><td>Rota de saúde do proxy</td></tr>
+          <tr><th scope="row">Django / uWSGI</th><td><span class="host-badge" data-service="uwsgi">—</span></td><td>Prontidão pelo Nginx</td></tr>
+          <tr><th scope="row">PostgreSQL</th><td><span class="host-badge" data-service="postgres">—</span></td><td>Porta interna do banco</td></tr>
+          <tr><th scope="row">Valkey</th><td><span class="host-badge" data-service="valkey">—</span></td><td>Resposta ao ping</td></tr>
+          <tr><th scope="row">Celery Worker</th><td><span class="host-badge" data-service="celeryworker">—</span></td><td>Resposta pela fila de tarefas</td></tr>
+          <tr><th scope="row">Celery Beat</th><td><span class="host-badge" data-service="celerybeat">—</span></td><td>Sinal periódico do agendador</td></tr>
+          <tr><th scope="row">Initializer</th><td><span class="host-badge" data-service="initializer">—</span></td><td>Resultado da última inicialização</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<script>
+(() => {
+  const host = document.getElementById("host-monitor");
+  const button = document.getElementById("host-refresh");
+  const updated = document.getElementById("host-updated");
+  const number = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
+  const time = new Intl.DateTimeFormat("pt-BR", { timeStyle: "medium" });
+  let timer;
+  let running = false;
+
+  function capacity(bytes) {
+    return number.format(bytes / (1024 ** 3)) + " GiB";
+  }
+
+  function showMetric(key, percent, detail) {
+    const card = host.querySelector(`[data-metric="${key}"]`);
+    const meter = card.querySelector("meter");
+    card.querySelector("[data-value]").textContent = percent == null ? "Indisponível" : number.format(percent) + "%";
+    if (detail != null) card.querySelector("[data-detail]").textContent = detail;
+    meter.hidden = percent == null;
+    if (!meter.hidden) meter.value = percent;
+  }
+
+  function capacityDetail(data) {
+    return data ? capacity(data.used) + " usados de " + capacity(data.total) : "";
+  }
+
+  async function refresh() {
+    clearTimeout(timer);
+    if (running || document.hidden) return;
+    running = true;
+    button.disabled = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(host.dataset.statusUrl, { cache: "no-store", signal: controller.signal });
+      if (!response.ok || response.redirected) throw new Error();
+      const data = await response.json();
+      showMetric("cpu", data.cpu, null);
+      showMetric("memory", data.memory?.percent, capacityDetail(data.memory));
+      showMetric("disk", data.disk?.percent, capacityDetail(data.disk));
+      data.services.forEach((service) => {
+        const cell = host.querySelector(`[data-service="${service.key}"]`);
+        if (!cell) return;
+        cell.textContent = service.label;
+        cell.dataset.state = service.state;
+      });
+      updated.textContent = "Atualizado às " + time.format(new Date(data.collected_at));
+    } catch {
+      updated.textContent = "Falha ao atualizar. As últimas medições exibidas podem estar desatualizadas.";
+    } finally {
+      clearTimeout(timeout);
+      button.disabled = false;
+      running = false;
+      if (!document.hidden) timer = setTimeout(refresh, 5000);
+    }
+  }
+
+  button.hidden = false;
+  button.addEventListener("click", refresh);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer);
+    else refresh();
+  });
+  refresh();
+})();
+</script>
+{% endblock %}

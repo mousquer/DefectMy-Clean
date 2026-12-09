@@ -92,6 +92,27 @@ class DashboardTests(TestCase):
             setattr(cls, f"asset_{label.lower()}", asset)
             setattr(cls, f"finding_{label.lower()}", finding)
 
+    def test_host_page_and_status_are_super_admin_only(self):
+        page = reverse("zenvi:host")
+        status = reverse("zenvi:host_status")
+        for user in (self.dev, self.sre, self.admin):
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(page).status_code, 403)
+            self.assertEqual(self.client.get(status).status_code, 403)
+        self.client.force_login(self.owner)
+        self.assertContains(self.client.get(page), "Disco da instalação")
+        with patch("zenvi.host_views.snapshot", return_value={"cpu": 12.5}) as sample:
+            reply = self.client.get(status)
+        sample.assert_called_once()
+        self.assertEqual(reply.json(), {"cpu": 12.5})
+        self.assertIn("no-store", reply["Cache-Control"])
+        self.assertEqual(self.client.post(status).status_code, 405)
+        session = self.client.session
+        session[PREVIEW_SESSION_KEY] = self.admin.membership.pk
+        session.save()
+        self.assertEqual(self.client.get(page).status_code, 403)
+        self.assertEqual(self.client.get(status).status_code, 403)
+
     def test_access_by_squad_group_and_connection(self):
         for user in (self.lead, self.dev):
             self.client.force_login(user)
