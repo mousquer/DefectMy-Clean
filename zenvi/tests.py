@@ -36,7 +36,7 @@ from .okta import SESSION_IDENTITY_KEY
 from .openasm import OpenASM
 from .provisioning import resolve_okta_identity
 from .providers import GitLab, IntegrationError, secret, validate_connection_options
-from .sync import import_report, normalize_was, sync_cloud_security, sync_github, sync_gitlab, sync_openasm
+from .sync import import_report, normalize_was, sync_cloud_security, sync_github, sync_gitlab, sync_openasm, update_repository
 from .tasks import send_sla_alerts, synchronize_connections
 
 
@@ -529,6 +529,53 @@ class DashboardTests(TestCase):
         self.assertEqual(self.client.post(restore, {"action": "restore", "project": self.asset_a.pk}).status_code, 302)
         self.asset_a.refresh_from_db()
         self.assertFalse(self.asset_a.inventory_excluded)
+
+    def test_admin_assigns_a_gitlab_group_and_its_subgroups_to_one_squad(self):
+        Asset.objects.filter(pk=self.asset_a.pk).update(
+            gitlab_path="org/atrair/api", gitlab_id=751, squad_automatic=True,
+        )
+        Asset.objects.filter(pk=self.asset_b.pk).update(
+            gitlab_path="org/atrair/platform/worker", squad_automatic=True, legacy_since=timezone.now(),
+        )
+        Asset.objects.filter(pk=self.asset_c.pk).update(
+            gitlab_path="org/atrair-extra/gateway", squad=self.group_a,
+        )
+        self.client.force_login(self.admin)
+        url = reverse("zenvi:organize_inventory")
+        scoped_url = f"{url}?gitlab_group=atrair"
+        page = self.client.get(scoped_url)
+        self.assertEqual({row.pk for row in page.context["page"]}, {self.asset_a.pk, self.asset_b.pk})
+        self.assertContains(page, "Aplicar a todos os 2 projetos")
+        self.assertContains(page, "Adicionar ao squad")
+        self.assertNotContains(page, "org/atrair-extra/gateway</label>")
+        self.assertEqual(
+            {row.pk for row in self.client.get(url, {"gitlab_group": "org/atrair", "state": "all"}).context["page"]},
+            {self.asset_a.pk, self.asset_b.pk},
+        )
+
+        action = {"action": "assign_squad", "whole_filter": "on"}
+        self.client.post(scoped_url, {**action, "squad_destination": "Inexistente"})
+        self.asset_a.refresh_from_db()
+        self.assertEqual(self.asset_a.squad_id, self.group_a.pk)
+        reply = self.client.post(scoped_url, {**action, "squad_destination": self.group_b.name}, follow=True)
+        self.assertContains(reply, "2 projeto(s) atribuído(s) ao squad Squad B.")
+        for asset in (self.asset_a, self.asset_b):
+            asset.refresh_from_db()
+            self.assertEqual(asset.squad_id, self.group_b.pk)
+            self.assertFalse(asset.squad_automatic)
+        self.assertIsNotNone(self.asset_b.legacy_since)
+        self.asset_c.refresh_from_db()
+        self.assertEqual(self.asset_c.squad_id, self.group_a.pk)
+
+        squad_page = self.client.get(url, {"squad": self.group_b.name, "state": "all"})
+        self.assertEqual({row.pk for row in squad_page.context["page"]}, {self.asset_a.pk, self.asset_b.pk})
+        self.assertContains(squad_page, 'value="Squad B"')
+        result = update_repository(
+            self.asset_a.connection, self.asset_a.gitlab_id, {"gitlab_path": self.asset_a.gitlab_path},
+            squad_id=self.group_a.pk,
+        )
+        self.assertEqual(result.squad_id, self.group_b.pk)
+        self.assertFalse(result.squad_automatic)
 
     def test_inventory_filters_sort_and_counts_remain_scoped(self):
         Asset.objects.filter(pk=self.asset_a.pk).update(

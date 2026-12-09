@@ -3,6 +3,12 @@
 {% block content %}
 <p><a href="{% url 'zenvi:inventory' %}">← Repositórios</a></p>
 <h1>Organizar inventário</h1>
+<datalist id="inventory-gitlab-groups">
+  {% for name in gitlab_groups %}<option value="{{ name }}"></option>{% endfor %}
+</datalist>
+<datalist id="inventory-squad-names">
+  {% for name in squad_names %}<option value="{{ name }}"></option>{% endfor %}
+</datalist>
 <p>Excluir do inventário retira o projeto do monitoramento e preserva seu histórico para restauração.</p>
 <section class="panel">
   <form method="get" class="actions">
@@ -11,28 +17,54 @@
   </form>
 </section>
 <section class="panel">
-  <form method="post">
+  <form method="post" id="inventory-actions">
     {% csrf_token %}
-    {% if can_apply_all %}<p><label><input type="checkbox" name="whole_filter"> Aplicar a todos os {{ page.paginator.count }} projetos deste filtro</label></p>{% endif %}
+    {% if can_apply_all and page %}<p><label><input type="checkbox" name="whole_filter"> Aplicar a todos os {{ page.paginator.count }} projetos deste filtro</label></p>{% endif %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Projeto</th><th>Conexão</th><th>Situação</th></tr></thead>
+        <thead><tr><th>Projeto</th><th>Conexão</th><th>Squad atual</th><th>Situação</th></tr></thead>
         <tbody>
           {% for asset in page %}
           <tr>
             <td><label><input type="checkbox" name="project" value="{{ asset.pk }}"> {{ asset.repository_path|default:asset.product.name }}</label></td>
             <td>{{ asset.connection|default:"—" }}</td>
+            <td>{{ asset.squad|default:"Sem squad" }}</td>
             <td>{% if asset.inventory_excluded %}Excluído{% elif asset.legacy_since %}Descontinuado · {{ asset.legacy_since|date:"d/m/Y" }}{% elif asset.discoverable %}Monitorado{% else %}Fora do escopo atual{% endif %}</td>
           </tr>
-          {% empty %}<tr><td colspan="3">Nenhum projeto para este filtro.</td></tr>{% endfor %}
+          {% empty %}<tr><td colspan="4">Nenhum projeto para este filtro.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
-    {% if page %}<div class="actions" style="margin-top:.85rem">
+    {% if page %}
+    <div class="actions" style="margin-top:.85rem">
+      <div>{{ assignment.squad_destination.label_tag }}{{ assignment.squad_destination }}</div>
+      <button name="action" value="assign_squad">Adicionar ao squad</button>
+    </div>
+    <div class="actions" style="margin-top:.85rem">
       <button name="action" value="exclude" class="secondary">Excluir do inventário</button>
       <button name="action" value="restore" class="secondary">Restaurar</button>
-    </div>{% endif %}
+    </div>
+    {% endif %}
   </form>
   {% include "zenvi/pagination.html" %}
 </section>
+<script>
+(() => {
+  const form = document.getElementById("inventory-actions");
+  const wholeFilter = form.querySelector('[name="whole_filter"]');
+  if (!wholeFilter) return;
+
+  const projects = form.querySelectorAll('[name="project"]');
+  const markVisible = () => {
+    projects.forEach((project) => { project.checked = wholeFilter.checked; });
+  };
+  wholeFilter.addEventListener("change", markVisible);
+  form.addEventListener("change", (event) => {
+    if (event.target.name === "project" && !event.target.checked) wholeFilter.checked = false;
+  });
+  window.addEventListener("pageshow", () => {
+    if (wholeFilter.checked) markVisible();
+  });
+})();
+</script>
 {% endblock %}

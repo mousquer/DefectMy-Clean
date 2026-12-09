@@ -34,7 +34,7 @@ class BlankOnRender(forms.TextInput):
 class CodeSearchForm(forms.Form):
     phrase = forms.CharField(
         label="Trecho de texto", min_length=3, max_length=160,
-        widget=BlankOnRender(attrs={"autocomplete": "off", "spellcheck": "false", "placeholder": "Ex.: JOSUE esta assim"}),
+        widget=BlankOnRender(attrs={"autocomplete": "off", "spellcheck": "false", "placeholder": "Ex.: Secret, Function Nome"}),
     )
     asset = forms.ModelChoiceField(label="Repositório", queryset=Asset.objects.none(), required=False,
                                    empty_label="Repositórios no seu escopo")
