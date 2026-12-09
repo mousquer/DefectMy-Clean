@@ -1,0 +1,75 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Evidências do CI · {{ asset.repository_name }} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<style>
+  .ci-table td { min-width: 9rem; }
+  .ci-count { display: block; font-weight: 700; }
+  .ci-count[data-state=findings] { color: #842c3a; }
+  .ci-form label { display: block; }
+</style>
+<p><a href="{% url 'zenvi:inventory' %}">← Repositórios</a></p>
+<h1>Evidências do CI</h1>
+<p>{% if asset.web_url %}<a href="{{ asset.web_url }}">{{ asset.repository_path }}</a>{% else %}{{ asset.repository_path }}{% endif %}</p>
+<section class="panel">
+  <form id="ci-evidence" method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <div class="actions ci-form">
+      {% for field in form %}
+      <div>{{ field.label_tag }} {{ field }} {{ field.errors }}{% if field.help_text %}<small class="muted field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}</div>
+      {% endfor %}
+      <button type="submit">Consultar GitLab</button>
+    </div>
+    <p id="ci-progress" class="muted" role="status" hidden>Buscando pipelines, jobs e relatórios…</p>
+  </form>
+  <p class="muted">Consulta até {{ commit_limit }} commits por página e a pipeline associada ao MR informado.</p>
+  {% if configure and not request.zenvi_preview %}<a href="{% url 'zenvi:connection_edit' asset.connection_id %}">Configurar jobs e relatórios da conexão</a>{% endif %}
+</section>
+{% if report %}
+<section class="panel">
+  <h2>Commits da branch {{ form.cleaned_data.branch }}</h2>
+  <div class="table-wrap">
+    <table class="ci-table">
+      <thead><tr><th scope="col">Commit</th><th scope="col">Pipeline</th>{% for label in report.columns %}<th scope="col">{{ label }}</th>{% endfor %}<th scope="col">SecurityGate</th></tr></thead>
+      <tbody>
+      {% for row in report.rows %}
+      <tr>
+        <th scope="row">{% if row.url %}<a href="{{ row.url }}"><code>{{ row.sha|slice:":12" }}</code></a>{% else %}<code>{{ row.sha|slice:":12" }}</code>{% endif %}{% if row.date %}<br>{{ row.date|date:"d/m/Y H:i" }}{% endif %}</th>
+        {% if row.error %}<td colspan="5">{{ row.error }}</td>{% else %}{% include "zenvi/ci_pipeline.html" with row=row only %}{% endif %}
+      </tr>
+      {% empty %}<tr><td colspan="6">Nenhum commit disponível nesta branch.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% if report.mr_error %}<section class="panel"><h2>Merge request</h2><p>{{ report.mr_error }}</p></section>{% endif %}
+{% if report.mr %}
+<section class="panel">
+  <h2>{% if report.mr.url %}<a href="{{ report.mr.url }}">Merge request !{{ report.mr.iid }}</a>{% else %}Merge request !{{ report.mr.iid }}{% endif %}</h2>
+  <p>{{ report.mr.source }} → {{ report.mr.target }}{% if report.mr.sha %} · SHA da análise <code>{{ report.mr.sha|slice:":12" }}</code>{% endif %}{% if report.mr.merged %} · Merge concluído{% endif %}</p>
+  {% if report.mr.merge_status %}<p>{{ report.mr.merge_status }}.</p>{% endif %}
+  <div class="table-wrap">
+    <table class="ci-table">
+      <thead><tr><th scope="col">Pipeline associada ao MR</th>{% for label in report.columns %}<th scope="col">{{ label }}</th>{% endfor %}<th scope="col">SecurityGate</th></tr></thead>
+      <tbody><tr>{% include "zenvi/ci_pipeline.html" with row=report.mr only %}</tr></tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Como ler a evidência</h2>
+  <ul>
+    <li><strong>Deixaram de aparecer</strong> compara relatórios completos do mesmo scanner em commits consecutivos da branch. Indica o primeiro commit observado sem o achado.</li>
+    <li>Jobs ignorados, artefatos inacessíveis e SHAs sem pipeline indicam ausência de evidência para a execução examinada.</li>
+    <li>SecurityGate mostra o resultado do job configurado e se o GitLab marcou a falha como permitida. O detalhamento da causa e das regras de aprovação fica no GitLab.</li>
+    <li>Para segredos, o painel exibe apenas contagens. Revogação ou rotação da credencial deve ser confirmada separadamente.</li>
+  </ul>
+</section>
+{% endif %}
+<script>
+  document.getElementById("ci-evidence").addEventListener("submit", (event) => {
+    event.currentTarget.querySelector("button[type=submit]").disabled = true;
+    document.getElementById("ci-progress").hidden = false;
+  });
+</script>
+{% endblock %}

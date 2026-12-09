@@ -83,7 +83,7 @@ def gitlab_project_in_scope(options, path):
 
 def validate_connection_options(provider, options):
     accepted = {
-        "gitlab": {"base_url", "groups", "projects", "reports"},
+        "gitlab": {"base_url", "groups", "projects", "reports", "security_gate_job"},
         "github": {"organization", "repositories"},
         "openasm": {"base_url"},
         "claude": {"model"},
@@ -107,6 +107,9 @@ def validate_connection_options(provider, options):
             for path in (*groups, *projects)
         ) or any("/" not in project for project in projects):
             raise ValidationError("Informe caminhos válidos de grupos e projetos, como empresa/repositorio.")
+        gate = options.get("security_gate_job", "")
+        if not isinstance(gate, str) or len(gate) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in gate):
+            raise ValidationError("Informe um nome válido para o job SecurityGate.")
         reports = options.get("reports", [])
         if not isinstance(reports, list):
             raise ValidationError("Informe uma lista de relatórios GitLab.")
@@ -257,13 +260,14 @@ class GitLab(Client):
         api = f"/api/v4/projects/{asset.gitlab_id}"
         rows, _ = self.json(
             f"{api}/pipelines", params={
-                "ref": asset.default_branch, "status": "success", "per_page": 5,
+                "ref": asset.default_branch, "per_page": 10,
                 "order_by": "id", "sort": "desc",
             },
         )
         wanted = set(job_names)
         found = {}
-        for pipeline in (rows or [])[:5]:
+        completed = [pipeline for pipeline in (rows or []) if pipeline.get("status") in {"success", "failed"}]
+        for pipeline in completed[:5]:
             for job in self.pages(f"{api}/pipelines/{int(pipeline['id'])}/jobs", scope="success"):
                 if job["name"] in wanted:
                     found[job["name"]] = job
@@ -272,12 +276,12 @@ class GitLab(Client):
                         return found
         return found
 
-    def artifact(self, asset, job_id, path):
+    def artifact(self, asset, job_id, path, **request_options):
         parts = path.split("/")
         if not path or any(part in {"", ".", ".."} for part in parts):
             raise IntegrationError("Caminho do artefato GitLab inválido.")
         route = f"/api/v4/projects/{asset.gitlab_id}/jobs/{int(job_id)}/artifacts/{quote(path, safe='/')}"
-        return self.request("GET", route, download=True)[0]
+        return self.request("GET", route, download=True, **request_options)[0]
 
     def issue(self, asset, iid):
         data, _ = self.json(f"/api/v4/projects/{asset.gitlab_id}/issues/{int(iid)}")

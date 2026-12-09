@@ -202,7 +202,7 @@ def sync_gitlab(connection, user):
             try:
                 job = jobs.get(feed.external_id)
                 if not job:
-                    raise IntegrationError("Job ausente nas últimas cinco pipelines bem-sucedidas.")
+                    raise IntegrationError("Job ausente nas últimas pipelines concluídas consultadas.")
                 if feed.last_job_id and job["id"] <= feed.last_job_id:
                     continue
                 report = client.artifact(asset, job["id"], feed.artifact_path)

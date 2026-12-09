@@ -2,19 +2,37 @@
 {% block title %}Repositórios · {{ security_app_name }}{% endblock %}
 {% block content %}
 <h1>Repositórios</h1>
-<p class="muted">O contador mostra achados abertos. A coluna de SCA indica se um relatório de dependências foi importado.</p>
+<details>
+  <summary>O que entra nos contadores?</summary>
+  <p><strong>Vulnerabilidades</strong> conta todos os achados importados e abertos do repositório, de acordo com seu escopo. Duplicados, arquivados, mitigados, falsos positivos, fora do escopo e riscos aceitos ficam fora. Um achado pode ter mais de um CVE ou nenhum.</p>
+  <p><strong>SCA</strong> conta só os achados abertos de análise de dependências. A cobertura indica se existe relatório importado e se corresponde ao último commit. Confira a cobertura ao interpretar um zero.</p>
+</details>
 <p class="actions"><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
 <section class="panel">
   <form method="get" class="actions">
-    <label for="project-search">Caminho do repositório</label>
-    <input id="project-search" name="q" value="{{ term }}" maxlength="200">
-    <button>Buscar</button>
+    <input type="hidden" name="order" value="{{ order }}">
+    <input type="hidden" name="direction" value="{{ direction }}">
+    {% for field in form %}<div>{{ field.label_tag }} {{ field }} {{ field.errors }}</div>{% endfor %}
+    <button>Filtrar</button>
+    <a href="{% url 'zenvi:inventory' %}">Limpar filtros</a>
   </form>
 </section>
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Repositório</th><th>Vulnerabilidades</th><th class="repository-search-heading">Busca</th><th>Squad e ambiente</th><th>Owners</th><th>CODEOWNERS</th><th>Linguagens</th><th>Último commit</th><th>Última atividade de MR/PR</th><th>Cobertura SCA</th><th>Última importação</th>{% if configure and not request.zenvi_preview %}<th>Avisos</th>{% endif %}</tr></thead>
+      <thead><tr>
+        {% include "zenvi/inventory_sort.html" with column=columns.repository only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.findings only %}
+        <th scope="col" class="repository-search-heading">Ações</th>
+        {% include "zenvi/inventory_sort.html" with column=columns.squad only %}
+        <th scope="col">Owners</th><th scope="col">CODEOWNERS</th>
+        {% include "zenvi/inventory_sort.html" with column=columns.language only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.commit only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.mr only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.sca only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.import only %}
+        {% if configure and not request.zenvi_preview %}<th scope="col">Avisos</th>{% endif %}
+      </tr></thead>
       <tbody>
       {% for asset in page %}
       <tr>
@@ -30,14 +48,16 @@
                aria-label="Buscar em {{ asset.repository_name }}" title="Buscar em {{ asset.repository_name }}">
               <span class="magnifier" aria-hidden="true"></span>
             </a>
+            {% if asset.discoverable and asset.connection.enabled %}<br><a href="{% url 'zenvi:repository_ci' asset.pk %}">Evidências do CI</a>{% endif %}
           {% else %}<span class="muted">—</span>{% endif %}
         </td>
         <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
-        <td>{{ asset.languages.keys|join:", "|default:"—" }}</td>
+        <td>{{ asset.display_languages|join:", "|default:"—" }}</td>
         <td>{% if asset.commit_url %}<a href="{{ asset.commit_url }}">{{ asset.commit_sha|slice:":8" }}</a><br>{% endif %}{{ asset.commit_at|date:"d/m/Y H:i"|default:"—" }}{% if asset.commit_author %}<br><span class="muted">{{ asset.commit_author }}</span>{% endif %}</td>
         <td>{% if asset.mr_url %}<a href="{{ asset.mr_url }}">{{ asset.mr_at|date:"d/m/Y H:i" }}</a>{% else %}{{ asset.mr_at|date:"d/m/Y H:i"|default:"—" }}{% endif %}</td>
         <td>
+          <a href="{% url 'zenvi:dashboard' %}?asset={{ asset.pk }}&amp;status=open&amp;category=sca">{{ asset.sca_findings }} em aberto</a><br>
           {% if asset.last_sca or asset.has_imported_sca %}
             <strong>Relatório importado</strong>{% if asset.last_sca %}<br>{{ asset.last_sca|date:"d/m/Y H:i" }}{% endif %}
             {% if asset.last_sca_commit and asset.commit_sha and asset.last_sca_commit != asset.commit_sha %}

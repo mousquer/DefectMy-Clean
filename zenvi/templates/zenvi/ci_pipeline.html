@@ -1,0 +1,9 @@
+<td>{% if row.pipeline_url %}<a href="{{ row.pipeline_url }}">{{ row.pipeline_label }}</a>{% else %}{{ row.pipeline_label }}{% endif %}</td>
+{% for item in row.results %}
+<td>
+  {% if item.total is not None %}<span class="ci-count" data-state="{{ item.state }}">{{ item.total }} achado{{ item.total|pluralize }}</span>{% endif %}
+  <span class="muted">{{ item.status }}</span>
+  {% if item.first is not None %}<br>Novos {{ item.first }} · Persistentes {{ item.persistent }} · Ausentes {{ item.absent }}{% endif %}
+</td>
+{% endfor %}
+<td>{% if row.gate_url %}<a href="{{ row.gate_url }}">{{ row.gate }}</a>{% else %}{{ row.gate }}{% endif %}{% if row.allowed %}<br>Falha permitida{% endif %}</td>

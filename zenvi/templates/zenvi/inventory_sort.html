@@ -1,0 +1,3 @@
+<th scope="col"{% if column.state %} aria-sort="{{ column.state }}"{% endif %}>
+  <a href="{{ column.url }}">{{ column.label }}{% if column.state %} <span aria-hidden="true">{% if column.state == "ascending" %}↑{% else %}↓{% endif %}</span>{% endif %}</a>
+</th>

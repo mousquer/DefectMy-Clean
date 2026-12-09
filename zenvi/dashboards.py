@@ -64,6 +64,12 @@ def is_open():
     return Q(active=True, is_mitigated=False, false_p=False, out_of_scope=False, risk_accepted=False)
 
 
+def sca_scope(prefix="test__"):
+    return Q(**{f"{prefix}zenvi_feed__category": ScanFeed.Category.SCA}) | Q(
+        **{f"{prefix}test_type__name": "GitLab Dependency Scanning Report"},
+    )
+
+
 def findings_for(user, filters=None):
     filters = filters or {}
     assets = scoped_assets(user)
@@ -90,9 +96,9 @@ def findings_for(user, filters=None):
             | Q(test__engagement__product__zenvi_asset__kind=Asset.Kind.NETWORK),
         )
     if filters.get("category"):
-        category = Q(test__zenvi_feed__category=filters["category"])
-        if filters["category"] == ScanFeed.Category.SCA:
-            category |= Q(test__test_type__name="GitLab Dependency Scanning Report")
+        category = sca_scope() if filters["category"] == ScanFeed.Category.SCA else Q(
+            test__zenvi_feed__category=filters["category"],
+        )
         findings = findings.filter(category)
     if filters.get("environment"):
         environment = filters["environment"]

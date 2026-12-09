@@ -6,8 +6,6 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, Max, OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
 from django.http import HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -16,7 +14,9 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from dojo.models import Test_Import
+from dojo.test.models import (
+    IMPORT_CLOSED_FINDING, IMPORT_CREATED_FINDING, IMPORT_REACTIVATED_FINDING, Test_Import_Finding_Action,
+)
 from dojo.vulnerability.queries import finding_vulnerability_id_strings, vulnerability_id_prefetch
 
 from .access import Role, can_configure, can_open_findings, require_configuration, role_of, scoped_assets
@@ -142,45 +142,23 @@ def dashboard(request):
 
 
 @require_GET
-def inventory(request):
-    context = company_context(request)
-    if not context["has_inventory"]:
-        raise PermissionDenied
-    assets = scoped_assets(request.user).filter(kind=Asset.Kind.REPOSITORY)
-    term = request.GET.get("q", "")[:200]
-    if term:
-        assets = assets.filter(Q(gitlab_path__icontains=term) | Q(github_path__icontains=term))
-    imported = Test_Import.objects.filter(
-        test__engagement__product_id=OuterRef("product_id"),
-    ).order_by().values("test__engagement__product_id").annotate(latest=Max("created")).values("latest")
-    open_findings = findings_for(request.user).filter(
-        is_open(), test__engagement__product_id=OuterRef("product_id"),
-    ).order_by().values("test__engagement__product_id").annotate(total=Count("pk")).values("total")
-    sca_feed = ScanFeed.objects.filter(asset_id=OuterRef("pk"), enabled=True, category=ScanFeed.Category.SCA)
-    sca_imports = Test_Import.objects.filter(test__engagement__product_id=OuterRef("product_id")).filter(
-        Q(test__zenvi_feed__category=ScanFeed.Category.SCA) | Q(test__test_type__name="GitLab Dependency Scanning Report"),
-    ).order_by("-created", "-pk")
-    rows = assets.annotate(
-        last_import=Subquery(imported), open_findings=Coalesce(Subquery(open_findings), 0),
-        has_sca_source=Exists(sca_feed), last_sca=Subquery(sca_imports.values("created")[:1]),
-        has_imported_sca=Exists(sca_feed.filter(test_id__isnull=False).exclude(last_digest="")),
-        last_sca_commit=Subquery(sca_imports.values("commit_hash")[:1]),
-    ).order_by("github_path", "gitlab_path", "id")
-    page = Paginator(rows, 30)
-    return render(request, "zenvi/inventory.html", {
-        **context, "term": term, "page": page.get_page(request.GET.get("page")), "query": filter_query(request),
-    })
-
-
-@require_GET
 def finding_detail(request, finding_id):
     if not can_open_findings(request.user):
         raise PermissionDenied
     finding = get_object_or_404(with_details(findings_for(request.user)), pk=finding_id)
     row = finding_row(finding, tuple(COLUMNS))
+    titles = {
+        IMPORT_CREATED_FINDING: "Detectado na importação",
+        IMPORT_CLOSED_FINDING: "Encerrado na reimportação",
+        IMPORT_REACTIVATED_FINDING: "Reaberto na reimportação",
+    }
+    changes = Test_Import_Finding_Action.objects.filter(
+        finding=finding, action__in=titles, test_import__commit_hash__isnull=False,
+    ).exclude(test_import__commit_hash="").select_related("test_import").order_by("-test_import__created", "-pk")[:30]
+    evidence = [(titles[change.action], change.test_import) for change in changes]
     return render(request, "zenvi/finding.html", {
         **company_context(request), "finding": finding, "row": row,
-        "is_secret_report": finding.test.test_type.name in SECRET_REPORTS,
+        "is_secret_report": finding.test.test_type.name in SECRET_REPORTS, "commit_evidence": evidence,
         "facts": [(COLUMNS[key], value) for key, value in row["cells"] if key != "links"],
         "plans": finding.zenvi_plans.select_related("responsible"),
         "can_plan": role_of(request.user) in {"owner", Role.ADMIN, Role.LEAD},

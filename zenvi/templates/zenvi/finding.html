@@ -21,6 +21,16 @@
 <section class="panel"><h2>Descrição</h2><div class="description">{{ finding.description }}</div></section>
 {% if finding.mitigation %}<section class="panel"><h2>Correção recomendada</h2><div class="description">{{ finding.mitigation }}</div></section>{% endif %}
 {% endif %}
+{% if commit_evidence %}
+<section class="panel">
+  <h2>Histórico por commit</h2>
+  <ul>
+    {% for label, entry in commit_evidence %}
+    <li>{{ label }} · <code>{{ entry.commit_hash }}</code>{% if entry.branch_tag %} · {{ entry.branch_tag }}{% endif %} · {{ entry.created|date:"d/m/Y H:i" }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
 <section class="panel">
   <h2>Vínculos</h2>
   {% if row.references %}

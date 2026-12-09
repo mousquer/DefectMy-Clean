@@ -307,13 +307,19 @@ class DashboardTests(TestCase):
         saved = Connection.objects.get(name="gitlab-form")
         edit_url = reverse("zenvi:connection_edit", args=[saved.pk])
         sca_fields = {"sca_job": "dependency-scanning", "sca_artifact": "reports/deps.json"}
+        security = {"sast_job": "code-sast", "sast_artifact": "gl-sast-report.json",
+                    "secret_job": "secret_detection", "secret_artifact": "gl-secret-detection-report.json",
+                    "security_gate_job": "SecurityGate"}
         self.assertContains(self.client.post(edit_url, {**data, "sca_job": sca_fields["sca_job"]}), "Preencha o job")
-        self.assertEqual(self.client.post(edit_url, {**data, **sca_fields}).status_code, 302)
+        self.assertEqual(self.client.post(edit_url, {**data, **sca_fields, **security}).status_code, 302)
         saved.refresh_from_db()
-        self.assertEqual(saved.options["reports"], [{
+        self.assertEqual(saved.options["reports"][:1], [{
             "name": "gitlab-sca", "job": "dependency-scanning", "path": "reports/deps.json",
             "parser": "GitLab Dependency Scanning Report", "category": "sca",
         }])
+        self.assertEqual(saved.options["security_gate_job"], "SecurityGate")
+        self.assertEqual([item["parser"] for item in saved.options["reports"][1:]],
+                         ["GitLab SAST Report", "GitLab Secret Detection Report"])
         self.assertContains(self.client.get(edit_url), "reports/deps.json")
         self.assertEqual(saved.options["groups"], ["org/equipe"])
         self.assertEqual(saved.options["projects"], ["org/equipe/subgrupo/repositorio", "org/equipe/outro"])
@@ -478,6 +484,49 @@ class DashboardTests(TestCase):
         self.assertContains(response, 'class="finding-count count-empty"')
         self.assertContains(response, "0 vulnerabilidades abertas em a")
 
+    def test_inventory_filters_sort_and_counts_remain_scoped(self):
+        Asset.objects.filter(pk=self.asset_a.pk).update(
+            commit_at=timezone.now(), environments="Produção, Stage", languages={"Python": 90, "Shell": 10},
+        )
+        Asset.objects.filter(pk=self.asset_b.pk).update(
+            commit_at=timezone.now() - timedelta(days=9), environments="Stage", languages={"Java": 100},
+        )
+        url = reverse("zenvi:inventory")
+        self.client.force_login(self.owner)
+        query = {"order": "commit", "direction": "asc", "environment": "stage"}
+        self.assertEqual([row.pk for row in self.client.get(url, query).context["page"]], [self.asset_b.pk, self.asset_a.pk])
+        response = self.client.get(url, {**query, "direction": "desc"})
+        self.assertEqual([row.pk for row in response.context["page"]], [self.asset_a.pk, self.asset_b.pk])
+        self.assertContains(response, 'aria-sort="descending"')
+        response = self.client.get(url, {"order": "language", "squad": self.group_a.pk, "language": "Python"})
+        row, = response.context["page"]
+        self.assertEqual((row.pk, row.open_findings, row.sca_findings), (self.asset_a.pk, 1, 1))
+        self.client.force_login(self.lead)
+        response = self.client.get(url, {"squad": self.group_b.pk})
+        self.assertEqual(list(response.context["page"]), [])
+        self.assertNotContains(response, "Squad B")
+
+    def test_gitlab_ci_page_checks_scope_and_only_queries_after_submit(self):
+        self.asset_a.gitlab_id = 81
+        self.asset_a.default_branch = "main"
+        self.asset_a.save(update_fields=["gitlab_id", "default_branch"])
+        url = reverse("zenvi:repository_ci", args=[self.asset_a.pk])
+        self.client.force_login(self.lead)
+        with patch("zenvi.gitlab_evidence_views.repository_evidence") as load:
+            self.assertContains(self.client.get(url), "Evidências do CI")
+            load.assert_not_called()
+            report = SimpleNamespace(status="Relatório disponível", total=0, first=0, persistent=0, absent=1)
+            load.return_value = {"columns": ["SCA", "SAST", "Segredos"], "mr": None, "rows": [{
+                "sha": "a" * 40, "pipeline_label": "Aprovada", "gate": "Falhou", "results": [report],
+            }]}
+            response = self.client.post(url, {"branch": "main", "page": "2"})
+            self.assertContains(response, "SecurityGate")
+            self.assertContains(response, "Ausentes 1")
+            self.assertContains(response, "Falhou")
+            load.assert_called_once_with(self.asset_a, "main", None, page=2)
+        self.client.force_login(self.sre)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
     def test_squad_roster_and_scope_are_managed_by_the_super_admin(self):
         url = reverse("zenvi:squad_add")
         listing = reverse("zenvi:squads")
@@ -553,7 +602,7 @@ class DashboardTests(TestCase):
         gitlab = GitLab.__new__(GitLab)
         older_job = {"id": 103, "name": "dependency-scanning"}
         with (
-            patch.object(gitlab, "json", return_value=([{"id": 30}, {"id": 20}], {})) as pipelines,
+            patch.object(gitlab, "json", return_value=([{"id": 30, "status": "failed"}, {"id": 20, "status": "success"}], {})) as pipelines,
             patch.object(gitlab, "pages", side_effect=[[{"id": 210, "name": "build"}], [older_job]]) as jobs,
         ):
             result = gitlab.latest_jobs(SimpleNamespace(gitlab_id=42, default_branch="main"), {"dependency-scanning"})
@@ -814,7 +863,7 @@ class DashboardTests(TestCase):
             "dependency_files": [],
         }
         data = json.dumps(report).encode()
-        self.assertTrue(import_report(feed.pk, self.owner, "report.json", data, job_id=1))
+        self.assertTrue(import_report(feed.pk, self.owner, "report.json", data, job_id=1, commit="a" * 40))
         self.assertFalse(import_report(feed.pk, self.owner, "report.json", data, job_id=1))
         self.assertTrue(import_report(feed.pk, self.owner, "report.json", data, job_id=2))
         feed.refresh_from_db()
@@ -832,6 +881,9 @@ class DashboardTests(TestCase):
         page = self.client.get(reverse("zenvi:dashboard"), {"cve": "CVE-2025-75001", "columns": ["imported", "links"]})
         self.assertContains(page, finding.title)
         self.assertContains(page, "Risco de teste")
+        detail = self.client.get(reverse("zenvi:finding", args=[finding.pk]))
+        self.assertContains(detail, "Detectado na importação")
+        self.assertContains(detail, "a" * 40)
         self.assertIsNotNone(finding.sla_expiration_date)
         self.assertContains(page, "Última importação")
 

@@ -1,6 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 
+from .gitlab_evidence import REPORTS
 from .integration_credentials import CREDENTIAL_FIELDS, configured_credentials, encryption_configured, masked_credential
 from .google_chat import validate_webhook
 from .models import Connection, IntegrationOrigin, ScanFeed
@@ -56,8 +57,6 @@ CREDENTIAL_LABELS = {
 VISIBLE_IDENTIFIERS = {"CLIENT_ID"}
 OPTIONAL_OPTIONS = {*LIST_FIELDS, "organization", "finding_filter", "account_id"}
 OPTIONAL_CREDENTIALS = {"SESSION_TOKEN"}
-GITLAB_SCA_TEMPLATE = "gitlab-sca"
-GITLAB_SCA_PARSER = "GitLab Dependency Scanning Report"
 
 
 class ProviderForm(forms.ModelForm):
@@ -92,17 +91,27 @@ class ProviderForm(forms.ModelForm):
                     disabled=name == "base_url" and bool(self.instance.pk),
                 )
         if provider == "gitlab":
-            sca = next((report for report in options.get("reports", [])
-                        if isinstance(report, dict) and report.get("name") == GITLAB_SCA_TEMPLATE), {})
-            self.fields["sca_job"] = forms.CharField(
-                required=False, max_length=255, label="Job de dependências do GitLab CI",
-                initial=sca.get("job", ""), widget=forms.TextInput(attrs={"placeholder": "dependency-scanning"}),
-                help_text="Opcional. Informe o nome do job para importar SCA nos projetos desta conexão.",
-            )
-            self.fields["sca_artifact"] = forms.CharField(
-                required=False, max_length=400, label="Arquivo do relatório de dependências",
-                initial=sca.get("path", ""), widget=forms.TextInput(attrs={"placeholder": "gl-dependency-scanning-report.json"}),
-                help_text="Use o caminho do arquivo publicado em artifacts:paths.",
+            guided = {
+                report["name"]: report for report in options.get("reports", [])
+                if isinstance(report, dict) and "name" in report
+            }
+            for key, label, _, _, artifact in REPORTS:
+                report = guided.get(f"gitlab-{key}", {})
+                job_label = "Job de dependências do GitLab CI" if key == "sca" else f"Job de {label} do GitLab CI"
+                artifact_label = "Arquivo do relatório de dependências" if key == "sca" else f"Arquivo do relatório de {label}"
+                self.fields[f"{key}_job"] = forms.CharField(
+                    label=job_label, required=False, max_length=255, initial=report.get("job", ""),
+                    help_text="Nome exato do job que publica este relatório.",
+                )
+                self.fields[f"{key}_artifact"] = forms.CharField(
+                    label=artifact_label, required=False, max_length=400, initial=report.get("path", ""),
+                    widget=forms.TextInput(attrs={"placeholder": artifact}),
+                    help_text="Caminho relativo publicado em artifacts:paths.",
+                )
+            self.fields["security_gate_job"] = forms.CharField(
+                label="Job SecurityGate", required=False, max_length=255,
+                initial=options.get("security_gate_job", ""),
+                help_text="Nome exato do job na pipeline do MR. Usado para consultar o resultado e a permissão de falha.",
             )
         if self.allow_origin:
             self.fields["authorize_origin"] = forms.BooleanField(
@@ -142,7 +151,9 @@ class ProviderForm(forms.ModelForm):
             else:
                 self.options[name] = value
         if self.provider == "gitlab":
-            self._clean_gitlab_sca(cleaned)
+            self._clean_gitlab_reports(cleaned)
+            if "security_gate_job" in self.data and "security_gate_job" in cleaned:
+                self.options["security_gate_job"] = cleaned["security_gate_job"]
         if not self.errors:
             validate_connection_options(self.provider, self.options)
         self.new_origin = None
@@ -170,24 +181,26 @@ class ProviderForm(forms.ModelForm):
             self.new_credentials = {}
         return cleaned
 
-    def _clean_gitlab_sca(self, cleaned):
-        if "sca_job" not in self.data and "sca_artifact" not in self.data:
-            return
-        job = cleaned.get("sca_job", "")
-        path = cleaned.get("sca_artifact", "")
-        if bool(job) != bool(path):
-            self.add_error("sca_artifact" if job else "sca_job", "Preencha o job e o caminho juntos.")
-            return
-        if path and any(part in {"", ".", ".."} for part in path.split("/")):
-            self.add_error("sca_artifact", "Informe um caminho relativo válido.")
-            return
-        reports = [report for report in self.options.get("reports", [])
-                   if not isinstance(report, dict) or report.get("name") != GITLAB_SCA_TEMPLATE]
-        if job:
-            reports.append({
-                "name": GITLAB_SCA_TEMPLATE, "job": job, "path": path,
-                "parser": GITLAB_SCA_PARSER, "category": "sca",
-            })
+    def _clean_gitlab_reports(self, cleaned):
+        reports = list(self.options.get("reports", []))
+        for key, _, parser, _, _ in REPORTS:
+            job_field, path_field = f"{key}_job", f"{key}_artifact"
+            if job_field not in self.data and path_field not in self.data:
+                continue
+            job, path = cleaned.get(job_field, ""), cleaned.get(path_field, "")
+            if bool(job) != bool(path):
+                self.add_error(path_field if job else job_field, "Preencha o job e o caminho juntos.")
+                continue
+            if path and any(part in {"", ".", ".."} for part in path.split("/")):
+                self.add_error(path_field, "Informe um caminho relativo válido.")
+                continue
+            name = f"gitlab-{key}"
+            reports = [report for report in reports if not isinstance(report, dict) or report.get("name") != name]
+            if job:
+                reports.append({
+                    "name": name, "job": job, "path": path, "parser": parser,
+                    "category": "sca" if key == "sca" else "app",
+                })
         if reports or "reports" in self.options:
             self.options["reports"] = reports
 
