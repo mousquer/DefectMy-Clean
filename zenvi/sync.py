@@ -10,10 +10,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 
 from .models import Asset, Reference, ScanFeed, Squad
 from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
+from .sync_control import check_cancellation
 
 
 @transaction.atomic
@@ -23,6 +24,7 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
     from dojo.tools.factory import get_choices_sorted
     from .importers import CompanyImporter, CompanyReImporter, reported_cves
 
+    check_cancellation()
     if not data or len(data) > MAX_REPORT_BYTES:
         raise IntegrationError("O relatório deve conter dados e ter no máximo 32 MiB.")
     feed = ScanFeed.objects.select_for_update().get(pk=feed_id)
@@ -178,6 +180,7 @@ def sync_gitlab(connection, user):
         key=lambda item: -len(item[0]),
     )
     for project in gitlab_projects(client, connection.options, failures):
+        check_cancellation()
         try:
             identifier = int(project["id"])
             path = project["path_with_namespace"]
@@ -202,9 +205,11 @@ def sync_gitlab(connection, user):
         if retry_scope:
             unseen = unseen.exclude(retry_scope)
         yield message
+    check_cancellation()
     unseen.update(discoverable=False)
 
     for project, asset, squad_id in discovered:
+        check_cancellation()
         identifier, path = asset.gitlab_id, asset.gitlab_path
         try:
             metadata = client.project_metadata(project)
@@ -278,6 +283,7 @@ def sync_github(connection):
     client = GitHub(connection)
     seen = set()
     for repo in client.repositories(connection.options):
+        check_cancellation()
         identifier = int(repo["id"])
         if identifier in seen:
             continue
@@ -289,6 +295,7 @@ def sync_github(connection):
                 github_path__iexact=repo["full_name"],
             ).update(discoverable=False)
             yield f"Repositório GitHub {identifier}: {safe_message(exc)}"
+    check_cancellation()
     Asset.objects.filter(connection=connection, github_id__isnull=False).exclude(github_id__in=seen).update(discoverable=False)
 
 
@@ -297,27 +304,41 @@ def safe_message(exc):
 
 
 def normalize_was(row):
-    plugin = row.get("plugin") or {}
+    plugin = row.get("plugin")
+    if not isinstance(plugin, dict):
+        raise IntegrationError("Achado WAS sem dados válidos de plugin.")
     severity = str(row.get("severity", "")).capitalize()
     if severity not in {"Critical", "High", "Medium", "Low", "Info"}:
         raise IntegrationError("Severidade inesperada no relatório WAS.")
-    if not row.get("finding_id") or not plugin.get("name"):
+    identifier, title = row.get("finding_id"), plugin.get("name")
+    if not isinstance(identifier, str) or not identifier or not isinstance(title, str) or not title:
         raise IntegrationError("Achado WAS sem ID ou nome do plugin.")
     cves = plugin.get("cve") or plugin.get("cves") or []
     cves = [cves] if isinstance(cves, str) else cves
+    if not isinstance(cves, list) or any(not isinstance(cve, str) for cve in cves):
+        raise IntegrationError("Lista de CVEs inválida no relatório WAS.")
+    description = plugin.get("description") or plugin.get("synopsis") or title
+    mitigation = plugin.get("solution") or ""
+    if not isinstance(description, str) or not isinstance(mitigation, str):
+        raise IntegrationError("Campos de texto inválidos no relatório WAS.")
     finding = {
-        "title": plugin["name"],
-        "description": plugin.get("description") or plugin.get("synopsis") or plugin["name"],
-        "mitigation": plugin.get("solution") or "",
-        "severity": severity, "unique_id_from_tool": str(row["finding_id"]),
+        "title": title,
+        "description": description, "mitigation": mitigation,
+        "severity": severity, "unique_id_from_tool": identifier,
         "dynamic_finding": True, "static_finding": False,
         "vulnerability_ids": sorted({cve.upper() for cve in cves if CVE.fullmatch(cve)}),
     }
     url = row.get("url")
     if isinstance(url, str) and url.startswith(("https://", "http://")):
         finding["endpoints"] = [url]
-    if row.get("first_found"):
-        finding["date"] = row["first_found"]
+    if observed := row.get("first_found"):
+        try:
+            date = parse_date(observed[:10]) if isinstance(observed, str) else None
+        except ValueError:
+            date = None
+        if date is None:
+            raise IntegrationError("Data inválida no relatório WAS.")
+        finding["date"] = date.isoformat()
     return finding
 
 
@@ -344,13 +365,34 @@ def sync_tenable(connection, user):
     if not was_by_asset:
         return
     findings_by_asset = defaultdict(dict)
-    for row in client.was_findings():
-        asset = row.get("asset") or {}
-        identifier = str(asset.get("id") or asset.get("uuid") or "").lower()
-        if identifier in was_by_asset:
-            finding = normalize_was(row)
+    invalid_assets = {}
+    try:
+        for row in client.was_findings():
+            asset = row.get("asset")
+            if not isinstance(asset, dict):
+                raise IntegrationError("A exportação contém um achado sem identificação do ativo.")
+            try:
+                identifier = str(UUID(asset.get("id") or asset.get("uuid")))
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise IntegrationError("A exportação contém um achado com UUID de ativo inválido.") from exc
+            if identifier not in was_by_asset or identifier in invalid_assets:
+                continue
+            try:
+                finding = normalize_was(row)
+            except IntegrationError as exc:
+                invalid_assets[identifier] = str(exc)
+                continue
             findings_by_asset[identifier][finding["unique_id_from_tool"]] = finding
+    except IntegrationError as exc:
+        yield f"Tenable WAS: {exc} Os relatórios WAS anteriores foram preservados."
+        return
+
     for identifier, tenant_feeds in was_by_asset.items():
+        check_cancellation()
+        if identifier in invalid_assets:
+            for feed in tenant_feeds:
+                yield f"Fonte {feed.pk}: {invalid_assets[identifier]} O relatório anterior foi preservado."
+            continue
         findings = findings_by_asset[identifier]
         report = json.dumps({"findings": [findings[key] for key in sorted(findings)]}, sort_keys=True).encode()
         for feed in tenant_feeds:
@@ -371,6 +413,7 @@ def sync_references(connection, client=None, *, discovered_project_ids=None):
     references = Reference.objects.filter(connection=connection, kind=expected_kind).exclude(external_id="")
     references = references.select_related("asset", "finding__test__engagement")
     for reference in references:
+        check_cancellation()
         try:
             if connection.provider == "gitlab":
                 asset = reference.asset
@@ -422,6 +465,7 @@ def normalize_openasm(row):
 
 @transaction.atomic
 def infrastructure_feed(connection, source):
+    check_cancellation()
     from dojo.models import Product, Product_Type
 
     existing = ScanFeed.objects.filter(asset__connection=connection, source=source, name=source).first()

@@ -25,11 +25,16 @@ def synchronize_connections(actor_id, ids, job_token=None, **_task_context):
 
     from .access import can_configure
     from .integration_sync import SyncBusy, fail_job, run_sync
+    from .models import Connection
 
     user = get_user_model().objects.filter(pk=actor_id, is_active=True).first()
     if user is None or not can_configure(user):
         if job_token:
             fail_job(job_token, "O usuário que solicitou a sincronização perdeu o acesso.")
+        return
+    if job_token and not Connection.objects.filter(
+        pk__in=ids, sync_token=job_token, sync_state=Connection.SyncState.QUEUED,
+    ).exists():
         return
     try:
         if job_token:

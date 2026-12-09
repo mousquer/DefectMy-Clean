@@ -16,6 +16,7 @@ urlpatterns = [
     path("conexoes/<int:connection_id>/", connection_views.connection_edit, name="connection_edit"),
     path("conexoes/<int:connection_id>/testar-chat/", connection_views.connection_chat_test, name="connection_chat_test"),
     path("conexoes/<int:connection_id>/sincronizar/", connection_views.connection_sync, name="connection_sync"),
+    path("conexoes/<int:connection_id>/parar/", connection_views.connection_stop, name="connection_stop"),
     path("conexoes/fontes/<slug:source>/", connection_views.report_source, name="report_source"),
     path("conexoes/<int:connection_id>/fontes/<slug:source>/", connection_views.report_source, name="connection_source"),
     path("ver-como/", view_as.start, name="view_as"),

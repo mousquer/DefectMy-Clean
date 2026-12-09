@@ -7,6 +7,16 @@
   let pending = false;
 
   for (const row of rows) {
+    row.querySelector("[data-sync-stop]")?.addEventListener("submit", (event) => {
+      const button = row.querySelector("[data-sync-stop-button]");
+      if (button.disabled) {
+        event.preventDefault();
+        return;
+      }
+      row.dataset.stopSubmitting = "true";
+      button.disabled = true;
+      button.textContent = "Solicitando parada…";
+    });
     row.querySelector("[data-sync-form]")?.addEventListener("submit", (event) => {
       const button = row.querySelector("[data-sync-button]");
       if (button.disabled) {
@@ -38,10 +48,15 @@
         const error = row.querySelector("[data-sync-error]");
         error.textContent = item.error;
         error.hidden = !item.error;
+        const stop = row.querySelector("[data-sync-stop]");
+        if (stop && !row.dataset.stopSubmitting) {
+          stop.hidden = !item.stop_token;
+          stop.elements.sync_token.value = item.stop_token;
+        }
         const button = row.querySelector("[data-sync-button]");
         if (button) {
           button.disabled = item.active;
-          button.textContent = item.active ? "Sincronizando…" : "Sincronizar agora";
+          button.textContent = item.active ? item.label + (item.state === "queued" ? "…" : "") : "Sincronizar agora";
         }
       }
     } catch {
@@ -53,7 +68,18 @@
 
   window.setInterval(refresh, 3500);
   document.addEventListener("visibilitychange", refresh);
-  window.addEventListener("pageshow", refresh);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      for (const row of rows) {
+        if (!row.dataset.stopSubmitting) continue;
+        delete row.dataset.stopSubmitting;
+        const button = row.querySelector("[data-sync-stop-button]");
+        button.disabled = false;
+        button.textContent = "Parar sincronização";
+      }
+    }
+    refresh();
+  });
 })();
 </script>
 {% endif %}

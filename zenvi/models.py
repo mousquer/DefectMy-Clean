@@ -97,6 +97,8 @@ class Connection(models.Model):
         IDLE = "", "Nunca sincronizada"
         QUEUED = "queued", "Na fila"
         RUNNING = "running", "Sincronizando"
+        STOPPING = "stopping", "Parando…"
+        CANCELLED = "cancelled", "Cancelada"
         SUCCESS = "success", "Concluída"
         FAILED = "failed", "Falhou"
 

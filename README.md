@@ -243,6 +243,10 @@ docker compose exec -T uwsgi python manage.py zenvi_sync --actor admin
 
 O comando usa um bloqueio do PostgreSQL para impedir duas sincronizações paralelas e registra o estado em **Conexões**. A sincronização coleta relatórios e referências existentes.
 
+Em **Conexões**, Admin e Super Admin podem clicar em **Parar sincronização** na conexão selecionada. Se estiver na fila, ela é retirada imediatamente. Se estiver em andamento, aparece **Parando…** até o worker encerrar no próximo ponto seguro. Importações já concluídas ficam gravadas e a última sincronização bem-sucedida continua registrada. A parada vale para a importação no DefectMy. Um scan ou uma exportação iniciados no provedor podem continuar lá. Após **Cancelada**, use **Sincronizar agora** para iniciar outra execução.
+
+No Tenable WAS, a importação aguarda uma exportação completa. Se um lote JSON estiver inválido ou faltar, o DefectMy preserva os relatórios WAS anteriores e mostra o erro em **Conexões**. Em Tenable Redes, o programa valida o arquivo **.nessus** antes de importar. [Documentação de exportação do Tenable](https://developer.tenable.com/docs/vm-and-was-integrations)
+
 ## Busca de código e vazamentos
 
 **Busca de código** procura palavras ou frases literais, sem distinção de maiúsculas e minúsculas, na branch principal dos repositórios GitLab. Cada ocorrência mostra projeto, arquivo, linha e uma prévia com valores reconhecidos como sensíveis mascarados. O link abre o local no GitLab, sujeito às permissões do GitLab. A consulta segue os projetos e grupos configurados na conexão e o escopo de repositórios do usuário.

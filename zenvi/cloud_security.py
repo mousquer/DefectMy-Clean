@@ -5,6 +5,7 @@ from django.utils.dateparse import parse_datetime
 
 from .integration_credentials import configured_credentials
 from .providers import CVE, DATADOG_SITES, Client, IntegrationError, secret
+from .sync_control import check_cancellation
 
 
 class Datadog(Client):
@@ -62,6 +63,7 @@ def aws_findings(connection):
         ) as client:
             pages = client.get_paginator("get_findings").paginate(Filters=filters, PaginationConfig={"PageSize": 100})
             for number, page in enumerate(pages, start=1):
+                check_cancellation()
                 if number > 1000:
                     raise IntegrationError("Limite de páginas do AWS Security Hub atingido.")
                 yield from page["Findings"]

@@ -6,7 +6,11 @@ from urllib.parse import quote, urljoin, urlsplit
 from uuid import UUID
 
 import requests
+from defusedxml.ElementTree import ParseError, fromstring
+from defusedxml.common import DefusedXmlException
 from django.core.exceptions import ValidationError
+
+from .sync_control import check_cancellation
 
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 GROUP_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
@@ -166,6 +170,7 @@ class Client:
         headers = {"Accept": "application/json", **self.headers}
         try:
             for _ in range(4):
+                check_cancellation()
                 with requests.request(
                     method, url, headers=headers, stream=True, timeout=timeout,
                     allow_redirects=False, **kwargs,
@@ -189,6 +194,7 @@ class Client:
                         content.extend(chunk)
                         if len(content) > max_bytes:
                             raise ResponseTooLarge("A resposta ultrapassa o limite de tamanho da consulta.")
+                    check_cancellation()
                     return bytes(content), response.headers
         except requests.RequestException as exc:
             raise IntegrationError("Falha de rede na integração.") from exc
@@ -301,7 +307,10 @@ class Tenable(Client):
     def poll(self, path, ready):
         for _ in range(36):
             data, _ = self.json(path)
-            status = data["status"].lower()
+            status = data.get("status") if isinstance(data, dict) else None
+            if not isinstance(status, str) or not status:
+                raise IntegrationError("A resposta JSON de status da exportação Tenable é inválida.")
+            status = status.lower()
             if status in ready:
                 if data.get("chunks_failed") or data.get("chunks_cancelled"):
                     raise IntegrationError("A exportação Tenable tem partes incompletas.")
@@ -314,21 +323,43 @@ class Tenable(Client):
     def network_report(self, scan_id):
         path = f"/scans/{int(scan_id)}/export"
         job, _ = self.json(path, method="POST", json={"format": "nessus"})
-        file_id = int(job["file"])
+        try:
+            file_id = int(job["file"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise IntegrationError("A resposta JSON da exportação de rede veio sem um ID de arquivo válido.") from exc
         self.poll(f"{path}/{file_id}/status", {"ready"})
-        return self.request("GET", f"{path}/{file_id}/download")[0]
+        report = self.request("GET", f"{path}/{file_id}/download")[0]
+        try:
+            document = fromstring(report)
+        except (ParseError, DefusedXmlException, TypeError, ValueError, LookupError) as exc:
+            raise IntegrationError("O arquivo .nessus da exportação de rede é inválido ou incompleto.") from exc
+        if document.tag != "NessusClientData_v2" or document.find("Report") is None:
+            raise IntegrationError("O arquivo .nessus da exportação de rede veio sem a seção de relatório.")
+        return report
 
     def was_findings(self):
         path = "/was/v1/export/vulns"
         data, _ = self.json(
             path, method="POST", json={"include_unlicensed": True, "filters": {"state": ["OPEN", "REOPENED"]}},
         )
-        job = UUID(data["export_uuid"])
+        try:
+            job = UUID(data["export_uuid"])
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise IntegrationError("A resposta JSON do Tenable WAS veio sem um UUID de exportação válido.") from exc
         status = self.poll(f"{path}/{job}/status", {"finished", "completed"})
-        for chunk_id in status["chunks_available"]:
-            rows, _ = self.json(f"{path}/{job}/chunks/{int(chunk_id)}")
-            if not isinstance(rows, list):
-                raise IntegrationError("Formato inesperado no lote Tenable WAS.")
+        chunks = status.get("chunks_available")
+        if not isinstance(chunks, list) or any(type(chunk) is not int or chunk < 0 for chunk in chunks):
+            raise IntegrationError("A exportação Tenable WAS veio sem uma lista válida de lotes.")
+        chunks = dict.fromkeys(chunks)
+        if status.get("chunks_available_count", len(chunks)) != len(chunks):
+            raise IntegrationError("A lista de lotes do Tenable WAS está incompleta.")
+        for chunk_id in chunks:
+            try:
+                rows, _ = self.json(f"{path}/{job}/chunks/{chunk_id}")
+            except IntegrationError as exc:
+                raise IntegrationError(f"Lote {chunk_id} do Tenable WAS: {exc}") from exc
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise IntegrationError(f"Lote {chunk_id} do Tenable WAS: formato JSON inesperado.")
             yield from rows
 
 

@@ -5,7 +5,16 @@
     <progress aria-label="Sincronização em andamento" class="sync-progress" data-sync-progress{% if not status.active %} hidden{% endif %}></progress>
     <span data-sync-error class="critical sync-error"{% if not status.error %} hidden{% endif %}>{{ status.error }}</span>
   </div>
-  {% if can_sync and not request.zenvi_preview %}
+  {% if not request.zenvi_preview %}
+    {% if can_sync or status.stop_token %}
+    <form method="post" action="{% url 'zenvi:connection_stop' connection.pk %}" data-sync-stop{% if not status.stop_token %} hidden{% endif %}>
+      {% csrf_token %}
+      {% if from_list %}<input type="hidden" name="from_list" value="1">{% endif %}
+      <input type="hidden" name="sync_token" value="{{ status.stop_token }}">
+      <button class="secondary" type="submit" data-sync-stop-button>Parar sincronização</button>
+    </form>
+    {% endif %}
+    {% if can_sync %}
     <form method="post" action="{% url 'zenvi:connection_sync' connection.pk %}" data-sync-form>
       {% csrf_token %}
       {% if from_list %}<input type="hidden" name="from_list" value="1">{% endif %}
@@ -13,5 +22,6 @@
         {% if status.active %}Sincronizando…{% else %}Sincronizar agora{% endif %}
       </button>
     </form>
+    {% endif %}
   {% endif %}
 </div>

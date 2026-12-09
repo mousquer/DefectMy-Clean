@@ -7,6 +7,7 @@ import requests
 from urllib3.exceptions import HTTPError
 
 from .providers import IntegrationError, integration_origins, origin, secret
+from .sync_control import check_cancellation
 
 
 class OpenASM:
@@ -19,6 +20,7 @@ class OpenASM:
         self.headers = {"x-oasm-api-key": secret(connection, "API_KEY"), "Accept-Encoding": "identity"}
 
     def query_pages(self, query):
+        check_cancellation()
         try:
             with requests.Session() as session:
                 session.headers.update(self.headers)
@@ -49,6 +51,7 @@ class OpenASM:
 
     @staticmethod
     def _send(session, url, session_id, method, params, *, request_id=None):
+        check_cancellation()
         payload = {"jsonrpc": "2.0", "method": method, "params": params}
         if request_id is not None:
             payload["id"] = request_id

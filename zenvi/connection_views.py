@@ -16,7 +16,7 @@ from .alert_models import AlertDelivery
 from .connection_forms import EXTRA_PROVIDERS, PROVIDERS, ProviderForm, ReportSourceForm
 from .google_chat import post_notice
 from .integration_credentials import write_credentials
-from .integration_sync import SYNC_PROVIDERS, enqueue_sync, sync_status
+from .integration_sync import SYNC_PROVIDERS, enqueue_sync, request_sync_stop, sync_status
 from .models import Connection, IntegrationOrigin, ScanFeed
 from .views import company_context
 
@@ -92,7 +92,7 @@ def connection_status(request):
         raise PermissionDenied
     now = timezone.now()
     rows = Connection.objects.filter(provider__in=SYNC_PROVIDERS).only(
-        "pk", "sync_state", "sync_state_at", "last_success", "last_error",
+        "pk", "sync_state", "sync_state_at", "sync_token", "last_success", "last_error",
     )
     return JsonResponse({"connections": {row.pk: sync_status(row, now) for row in rows}})
 
@@ -113,6 +113,25 @@ def connection_sync(request, connection_id):
             messages.success(request, "Sincronização solicitada.")
         else:
             messages.info(request, "Já existe uma sincronização para esta conexão.")
+    if request.POST.get("from_list") == "1":
+        return redirect("zenvi:connections")
+    return redirect("zenvi:connection_edit", connection_id=connection.pk)
+
+
+@never_cache
+@require_POST
+def connection_stop(request, connection_id):
+    require_configuration(request.user)
+    if getattr(request, "zenvi_preview", None):
+        raise PermissionDenied
+    connection = get_object_or_404(Connection, pk=connection_id, provider__in=SYNC_PROVIDERS)
+    state = request_sync_stop(connection.pk, request.POST.get("sync_token", ""))
+    if state == Connection.SyncState.STOPPING:
+        messages.info(request, "Parada solicitada. O worker encerra no próximo ponto seguro.")
+    elif state == Connection.SyncState.CANCELLED:
+        messages.success(request, "Sincronização retirada da fila.")
+    else:
+        messages.info(request, "Essa execução já terminou ou a solicitação de parada já foi registrada.")
     if request.POST.get("from_list") == "1":
         return redirect("zenvi:connections")
     return redirect("zenvi:connection_edit", connection_id=connection.pk)

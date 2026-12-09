@@ -1,5 +1,5 @@
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.core.exceptions import ValidationError
 from django.db import connection as database, transaction
@@ -9,12 +9,15 @@ from django.utils import timezone
 from .models import Connection
 from .providers import IntegrationError, validate_connection_options
 from .sync import safe_message, sync_cloud_security, sync_github, sync_gitlab, sync_openasm, sync_references, sync_tenable
+from .sync_control import SyncCancelled, cancellation_check, check_cancellation
 
 
 SYNC_LOCK = 621748703762
 QUEUE_TIMEOUT = timedelta(minutes=30)
 RUN_TIMEOUT = timedelta(minutes=20)
 State = Connection.SyncState
+ACTIVE_STATES = {State.QUEUED, State.RUNNING, State.STOPPING}
+CANCELLABLE_STATES = {State.QUEUED, State.RUNNING}
 SYNC_PROVIDERS = ("gitlab", "github", "openasm", "tenable", "vanta", "movidesk", "datadog", "aws")
 
 
@@ -25,27 +28,32 @@ class SyncBusy(IntegrationError):
 def recent_sync(now):
     return (
         Q(sync_state=State.QUEUED, sync_state_at__gt=now - QUEUE_TIMEOUT)
-        | Q(sync_state=State.RUNNING, sync_state_at__gt=now - RUN_TIMEOUT)
+        | Q(sync_state__in=(State.RUNNING, State.STOPPING), sync_state_at__gt=now - RUN_TIMEOUT)
     )
 
 
 def sync_status(connection, now):
     state = connection.sync_state
     error = connection.last_error
-    if state in {State.QUEUED, State.RUNNING}:
+    if state in ACTIVE_STATES:
         timeout = QUEUE_TIMEOUT if state == State.QUEUED else RUN_TIMEOUT
         if connection.sync_state_at and connection.sync_state_at > now - timeout:
             error = ""
         else:
             state = State.FAILED
-            error = "A execução parou de responder. Você pode tentar novamente."
+            error = (
+                "O worker não confirmou o cancelamento no prazo. Confira o log antes de tentar novamente."
+                if connection.sync_state == State.STOPPING
+                else "A execução parou de responder. Você pode tentar novamente."
+            )
     elif not state and error:
         state = State.FAILED
     elif not state and connection.last_success:
         state = State.SUCCESS
     return {
         "state": str(state), "label": State(state).label,
-        "active": state in {State.QUEUED, State.RUNNING},
+        "active": state in ACTIVE_STATES,
+        "stop_token": str(connection.sync_token) if state in CANCELLABLE_STATES and connection.sync_token else "",
         "error": error,
         "last_success": timezone.localtime(connection.last_success).strftime("%d/%m/%Y %H:%M")
         if connection.last_success else "Sem conclusão registrada",
@@ -74,6 +82,25 @@ def enqueue_sync(actor_id, ids):
             fail_job(token, "Não foi possível enviar a sincronização à fila.", queued_only=True)
             raise
     return selected
+
+
+def request_sync_stop(connection_id, token):
+    try:
+        token = UUID(token)
+    except (TypeError, ValueError):
+        return None
+
+    now = timezone.now()
+    with transaction.atomic():
+        row = Connection.objects.select_for_update().filter(
+            pk=connection_id, provider__in=SYNC_PROVIDERS, sync_token=token,
+            sync_state__in=CANCELLABLE_STATES,
+        ).first()
+        if row is None:
+            return None
+        new_state = State.CANCELLED if row.sync_state == State.QUEUED else State.STOPPING
+        Connection.objects.filter(pk=row.pk).update(sync_state=new_state, sync_state_at=now, last_error="")
+    return new_state
 
 
 def fail_job(token, message, *, queued_only=False):
@@ -116,21 +143,37 @@ def sync_selected(user, *, name, ids, job_token=None):
         connections = connections.filter(sync_token=job_token, sync_state=State.QUEUED)
 
     results = {}
+    cancelled = "Sincronização cancelada a pedido do usuário."
     for connection in connections:
         token = job_token or uuid4()
         row = connections.filter(pk=connection.pk)
         now = timezone.now()
         if job_token:
             row = row.filter(sync_state_at__gt=now - QUEUE_TIMEOUT)
+        else:
+            row = row.exclude(recent_sync(now))
         if not row.update(sync_state=State.RUNNING, sync_state_at=now, sync_token=token):
             continue
+
+        execution = Connection.objects.filter(pk=connection.pk, sync_token=token)
+
+        def ensure_running():
+            if not execution.filter(sync_state=State.RUNNING).exists():
+                raise SyncCancelled
+
         errors = []
         try:
-            validate_connection_options(connection.provider, connection.options)
-            errors.extend(handlers[connection.provider](connection))
+            with cancellation_check(ensure_running):
+                check_cancellation()
+                validate_connection_options(connection.provider, connection.options)
+                errors.extend(handlers[connection.provider](connection))
+                check_cancellation()
+        except SyncCancelled:
+            errors = [cancelled]
         except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
             errors.append(safe_message(exc))
         except Exception:
+            execution.filter(sync_state=State.STOPPING).update(sync_state=State.CANCELLED, sync_state_at=timezone.now())
             fail_job(token, "A sincronização foi interrompida. Consulte o log do worker.")
             raise
         updates = {"sync_state_at": timezone.now(), "sync_state": State.FAILED if errors else State.SUCCESS}
@@ -139,7 +182,9 @@ def sync_selected(user, *, name, ids, job_token=None):
         else:
             updates["last_success"] = updates["sync_state_at"]
             updates["last_error"] = ""
-        Connection.objects.filter(pk=connection.pk, sync_token=token, sync_state=State.RUNNING).update(**updates)
+        if not execution.filter(sync_state=State.RUNNING).update(**updates):
+            execution.filter(sync_state=State.STOPPING).update(sync_state=State.CANCELLED, sync_state_at=timezone.now())
+            errors = [cancelled]
         results[connection.name] = errors
 
     if job_token:

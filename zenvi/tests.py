@@ -5,6 +5,7 @@ from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 from zipfile import ZipFile
 from unittest.mock import patch
 
@@ -35,8 +36,9 @@ from .models import Asset, Connection, ConnectionCredential, IntegrationOrigin, 
 from .okta import SESSION_IDENTITY_KEY
 from .openasm import OpenASM
 from .provisioning import resolve_okta_identity
-from .providers import GitLab, IntegrationError, secret, validate_connection_options
+from .providers import GitLab, IntegrationError, Tenable, secret, validate_connection_options
 from .sync import import_report, normalize_was, sync_cloud_security, sync_github, sync_gitlab, sync_openasm, update_repository
+from .sync_control import check_cancellation
 from .tasks import send_sla_alerts, synchronize_connections
 
 
@@ -456,6 +458,94 @@ class DashboardTests(TestCase):
         self.assertFalse(data["active"])
         self.client.force_login(self.dev)
         self.assertEqual(self.client.get(status).status_code, 403)
+
+    def test_stop_rejects_a_stale_job_and_cancels_only_the_selected_queued_connection(self):
+        token = uuid4()
+        state = Connection.SyncState
+        ids = [self.asset_a.connection_id, self.asset_c.connection_id]
+        Connection.objects.filter(pk__in=ids).update(sync_state=state.QUEUED, sync_token=token, sync_state_at=timezone.now())
+        connection = self.asset_a.connection
+        connection.options = {"projects": [self.asset_a.gitlab_path]}
+        connection.save(update_fields=["options"])
+        other = self.asset_c.connection
+        other.options = {"projects": [self.asset_c.gitlab_path]}
+        other.save(update_fields=["options"])
+
+        url = reverse("zenvi:connection_stop", args=[connection.pk])
+        self.client.force_login(self.dev)
+        self.assertEqual(self.client.post(url, {"sync_token": str(token)}).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.client.post(url, {"sync_token": str(uuid4())})
+        connection.refresh_from_db()
+        self.assertEqual(connection.sync_state, state.QUEUED)
+
+        response = self.client.post(url, {"sync_token": str(token), "from_list": "1"}, follow=True)
+        self.assertContains(response, "Sincronização retirada da fila.")
+        connection.refresh_from_db()
+        self.assertEqual(connection.sync_state, state.CANCELLED)
+        with patch("zenvi.integration_sync.run_sync") as run:
+            synchronize_connections(self.admin.pk, [connection.pk], job_token=str(token))
+        run.assert_not_called()
+        with patch("zenvi.integration_sync.sync_gitlab", return_value=[]) as sync:
+            sync_selected(self.admin, name=None, ids=ids, job_token=str(token))
+        self.assertEqual([call.args[0].pk for call in sync.call_args_list], [other.pk])
+
+    def test_stop_running_sync_waits_for_a_checkpoint_and_preserves_the_previous_success(self):
+        self.client.force_login(self.admin)
+        connection = self.asset_a.connection
+        connection.options = {"projects": [self.asset_a.gitlab_path]}
+        previous = timezone.now() - timedelta(days=1)
+        connection.last_success = previous
+        connection.save(update_fields=["options", "last_success"])
+        stop = reverse("zenvi:connection_stop", args=[connection.pk])
+        start = reverse("zenvi:connection_sync", args=[connection.pk])
+        status = reverse("zenvi:connection_status")
+
+        def attempt_import(item, user):
+            row = self.client.get(status).json()["connections"][str(item.pk)]
+            self.assertEqual(row["state"], "running")
+            self.assertContains(self.client.get(reverse("zenvi:connections")), "Parar sincronização")
+            self.assertEqual(self.client.post(stop, {"sync_token": row["stop_token"]}).status_code, 302)
+            pending = self.client.get(status).json()["connections"][str(item.pk)]
+            self.assertEqual((pending["state"], pending["active"], pending["stop_token"]), ("stopping", True, ""))
+            self.client.post(start)
+            check_cancellation()
+            self.fail("The next import must not begin after cancellation")
+
+        with patch("zenvi.integration_sync.sync_gitlab", side_effect=attempt_import):
+            with patch.object(synchronize_connections.app, "send_task") as queue:
+                sync_selected(self.admin, name=None, ids=[connection.pk])
+                queue.assert_not_called()
+
+        connection.refresh_from_db()
+        self.assertEqual(connection.sync_state, Connection.SyncState.CANCELLED)
+        self.assertEqual(connection.last_success, previous)
+        self.assertEqual(connection.last_error, "")
+        self.assertFalse(self.client.get(status).json()["connections"][str(connection.pk)]["active"])
+
+    def test_cancelled_gitlab_discovery_preserves_repositories_not_yet_visited(self):
+        self.client.force_login(self.admin)
+        connection = self.asset_a.connection
+        connection.options = {"groups": ["org"]}
+        connection.save(update_fields=["options"])
+        Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_id=11, discoverable=True)
+        Asset.objects.filter(pk=self.asset_b.pk).update(gitlab_id=12, discoverable=True)
+
+        def discovery(client, options, failures):
+            yield {"id": 11, "path_with_namespace": self.asset_a.gitlab_path, "default_branch": "main"}
+            token = Connection.objects.get(pk=connection.pk).sync_token
+            self.client.post(reverse("zenvi:connection_stop", args=[connection.pk]), {"sync_token": str(token)})
+
+        with patch("zenvi.sync.GitLab"), patch("zenvi.sync.gitlab_projects", side_effect=discovery):
+            sync_selected(self.admin, name=None, ids=[connection.pk])
+
+        connection.refresh_from_db()
+        self.asset_a.refresh_from_db()
+        self.asset_b.refresh_from_db()
+        self.assertEqual(connection.sync_state, Connection.SyncState.CANCELLED)
+        self.assertTrue(self.asset_b.discoverable)
+        self.assertIsNotNone(self.asset_a.synced_at)
 
     def test_inventory_uses_a_short_name_count_and_search_action(self):
         self.asset_a.gitlab_id = 773
@@ -999,6 +1089,55 @@ class DashboardTests(TestCase):
         self.assertEqual(finding["vulnerability_ids"], ["CVE-2025-12345"])
         with self.assertRaises(IntegrationError):
             normalize_was({**source, "severity": "Unknown"})
+
+    def test_invalid_late_was_json_preserves_previously_imported_findings(self):
+        connection = Connection.objects.create(name="tenable", provider=Connection.Provider.TENABLE)
+        asset_id = str(uuid4())
+        export_id = str(uuid4())
+        feed = ScanFeed.objects.create(
+            asset=self.asset_a, connection=connection, name="was", source=ScanFeed.Source.WAS,
+            scan_type="Generic Findings Import", external_id=asset_id, close_missing=True,
+        )
+        existing = {
+            "title": "Achado anterior", "description": "Teste", "severity": "High",
+            "unique_id_from_tool": "previous",
+        }
+        import_report(feed.pk, self.admin, "tenable-was.json", json.dumps({"findings": [existing]}).encode())
+        feed.refresh_from_db()
+        old_digest = feed.last_digest
+        row = {
+            "asset": {"id": asset_id}, "finding_id": "new", "severity": "HIGH",
+            "plugin": {"name": "Achado novo"}, "first_found": "2026-01-02T08:00:00Z",
+        }
+        self.assertEqual(normalize_was(row)["date"], "2026-01-02")
+
+        def export_responses(method, path, **kwargs):
+            if method == "POST":
+                return json.dumps({"export_uuid": export_id}).encode(), {}
+            if path.endswith("/status"):
+                return b'{"status":"FINISHED","chunks_available":[1,2],"chunks_available_count":2}', {}
+            if path.endswith("/chunks/1"):
+                return json.dumps([row]).encode(), {}
+            return b'[{"truncated":', {}
+
+        with patch("zenvi.providers.secret", return_value="test"), patch.object(Tenable, "request", side_effect=export_responses):
+            sync_selected(self.admin, name=None, ids=[connection.pk])
+        connection.refresh_from_db()
+        feed.refresh_from_db()
+        self.assertEqual(connection.sync_state, Connection.SyncState.FAILED)
+        self.assertIn("Lote 2 do Tenable WAS", connection.last_error)
+        self.assertIn("JSON", connection.last_error)
+        self.assertEqual(feed.last_digest, old_digest)
+        self.assertEqual(list(Finding.objects.filter(test=feed.test, active=True).values_list("unique_id_from_tool", flat=True)), ["previous"])
+
+    def test_network_tenable_rejects_a_truncated_nessus_export(self):
+        connection = Connection(name="tenable", provider=Connection.Provider.TENABLE)
+        with patch("zenvi.providers.secret", return_value="test"):
+            tenable = Tenable(connection)
+        with patch.object(tenable, "json", side_effect=[({"file": 7}, {}), ({"status": "ready"}, {})]):
+            with patch.object(tenable, "request", return_value=(b"<NessusClientData_v2><Report>", {})):
+                with self.assertRaisesMessage(IntegrationError, "arquivo .nessus"):
+                    tenable.network_report("1")
 
     def test_gitlab_single_project_sync_and_search_use_the_exact_project_path(self):
         path = "org/equipe/poc"
