@@ -5,7 +5,10 @@
   .ci-table td { min-width: 9rem; }
   .ci-count { display: block; font-weight: 700; }
   .ci-count[data-state=findings] { color: #842c3a; }
-  .ci-form label { display: block; }
+  .ci-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 1rem; }
+  .ci-form .field-help { display: block; margin-top: .25rem; }
+  .ci-form input { max-width: none; }
+  .ci-submit { margin: 1rem 0; }
 </style>
 <p><a href="{% url 'zenvi:inventory' %}">← Repositórios</a></p>
 <h1>Evidências do CI</h1>
@@ -14,12 +17,12 @@
   <form id="ci-evidence" method="post">
     {% csrf_token %}
     {{ form.non_field_errors }}
-    <div class="actions ci-form">
+    <div class="ci-form">
       {% for field in form %}
       <div>{{ field.label_tag }} {{ field }} {{ field.errors }}{% if field.help_text %}<small class="muted field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}</div>
       {% endfor %}
-      <button type="submit">Consultar GitLab</button>
     </div>
+    <div class="ci-submit"><button type="submit">Consultar GitLab</button></div>
     <p id="ci-progress" class="muted" role="status" hidden>Buscando pipelines, jobs e relatórios…</p>
   </form>
   <p class="muted">Consulta até {{ commit_limit }} commits por página e a pipeline associada ao MR informado.</p>

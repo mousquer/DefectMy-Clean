@@ -1,6 +1,28 @@
 {% extends "zenvi/base.html" %}
 {% block title %}Repositórios · {{ security_app_name }}{% endblock %}
 {% block content %}
+<style>
+  .repository-table { --repository-actions-width: 184px; min-width: calc(65rem + var(--repository-actions-width)); }
+  .repository-actions-heading { position: relative; padding-inline-end: 1.45rem; }
+  .repository-actions, .repository-actions-heading { width: var(--repository-actions-width); }
+  .repository-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .repository-actions .repository-action {
+    display: inline-flex; flex: 1 0 auto; align-items: center; gap: .55rem;
+    min-height: 2.2rem; padding: .35rem .55rem; font-size: .85rem; white-space: nowrap;
+  }
+  .repository-actions .repository-action:only-child { flex-grow: 0; }
+  .repository-actions .magnifier { flex: 0 0 .8rem; }
+  .repository-resize {
+    position: absolute; inset-block: 0; inset-inline-end: 0; width: 14px;
+    touch-action: none; cursor: col-resize; outline-offset: -3px;
+  }
+  .repository-resize::after {
+    position: absolute; inset-block: 24%; inset-inline-end: 5px; width: 2px;
+    background: var(--border-input); border-radius: 2px; content: "";
+  }
+  .repository-resize:hover::after, .repository-resize:focus-visible::after { background: var(--primary); }
+  .repository-table.is-resizing { cursor: col-resize; user-select: none; }
+</style>
 <h1>Repositórios</h1>
 <details>
   <summary>O que entra nos contadores?</summary>
@@ -18,12 +40,18 @@
   </form>
 </section>
 <section class="panel">
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap" role="region" aria-label="Lista de repositórios" tabindex="0">
+    <table id="repository-list" class="repository-table">
       <thead><tr>
         {% include "zenvi/inventory_sort.html" with column=columns.repository only %}
         {% include "zenvi/inventory_sort.html" with column=columns.findings only %}
-        <th scope="col" class="repository-search-heading">Ações</th>
+        <th scope="col" class="repository-actions-heading">
+          Ações
+          <span id="repository-actions-resize" class="repository-resize" role="separator" tabindex="0"
+                aria-label="Largura da coluna Ações" aria-orientation="vertical" aria-controls="repository-list"
+                aria-valuemin="152" aria-valuemax="340" aria-valuenow="184"
+                title="Arraste para ajustar a largura" hidden></span>
+        </th>
         {% include "zenvi/inventory_sort.html" with column=columns.squad only %}
         <th scope="col">Owners</th><th scope="col">CODEOWNERS</th>
         {% include "zenvi/inventory_sort.html" with column=columns.language only %}
@@ -31,7 +59,6 @@
         {% include "zenvi/inventory_sort.html" with column=columns.mr only %}
         {% include "zenvi/inventory_sort.html" with column=columns.sca only %}
         {% include "zenvi/inventory_sort.html" with column=columns.import only %}
-        {% if configure and not request.zenvi_preview %}<th scope="col">Avisos</th>{% endif %}
       </tr></thead>
       <tbody>
       {% for asset in page %}
@@ -43,13 +70,22 @@
              aria-label="{{ asset.open_findings }} vulnerabilidade{{ asset.open_findings|pluralize }} aberta{{ asset.open_findings|pluralize }} em {{ asset.repository_name }}">{{ asset.open_findings }}</a>
         </td>
         <td>
-          {% if asset.gitlab_id %}
-            <a class="icon-button" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
-               aria-label="Buscar em {{ asset.repository_name }}" title="Buscar em {{ asset.repository_name }}">
-              <span class="magnifier" aria-hidden="true"></span>
-            </a>
-            {% if asset.discoverable and asset.connection.enabled %}<br><a href="{% url 'zenvi:repository_ci' asset.pk %}">Evidências do CI</a>{% endif %}
-          {% else %}<span class="muted">—</span>{% endif %}
+          <div class="repository-actions">
+            {% if asset.gitlab_id %}
+              <a class="button secondary repository-action" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
+                 aria-label="Buscar no código em {{ asset.repository_name }}">
+                <span class="magnifier" aria-hidden="true"></span> Buscar no código
+              </a>
+              {% if asset.discoverable and asset.connection.enabled %}
+                <a class="button secondary repository-action" href="{% url 'zenvi:repository_ci' asset.pk %}">Evidências do CI</a>
+              {% endif %}
+            {% endif %}
+            {% if configure and not request.zenvi_preview %}
+              <a class="button secondary repository-action" href="{% url 'zenvi:alert_asset' asset.pk %}">Alertar time</a>
+            {% elif not asset.gitlab_id %}
+              <span class="muted">—</span>
+            {% endif %}
+          </div>
         </td>
         <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
@@ -72,12 +108,65 @@
           {% endif %}
         </td>
         <td>{{ asset.last_import|date:"d/m/Y H:i"|default:"—" }}</td>
-        {% if configure and not request.zenvi_preview %}<td><a href="{% url 'zenvi:alert_asset' asset.pk %}">Alertar time</a></td>{% endif %}
       </tr>
-      {% empty %}<tr><td colspan="{% if configure and not request.zenvi_preview %}12{% else %}11{% endif %}">Nenhum repositório disponível.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="11">Nenhum repositório disponível.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>
   {% include "zenvi/pagination.html" %}
 </section>
+<script>
+(() => {
+  const table = document.getElementById("repository-list");
+  const handle = document.getElementById("repository-actions-resize");
+  const min = Number(handle.getAttribute("aria-valuemin"));
+  const max = Number(handle.getAttribute("aria-valuemax"));
+  const initial = Number(handle.getAttribute("aria-valuenow"));
+  const storageKey = "defectmy.repository-actions-width";
+  let width = initial;
+  let drag = null;
+
+  function setWidth(next) {
+    width = Number.isFinite(next) ? Math.min(max, Math.max(min, Math.round(next))) : initial;
+    table.style.setProperty("--repository-actions-width", width + "px");
+    handle.setAttribute("aria-valuenow", String(width));
+  }
+
+  function saveWidth() {
+    try { sessionStorage.setItem(storageKey, String(width)); } catch {}
+  }
+
+  try {
+    const savedWidth = sessionStorage.getItem(storageKey);
+    if (savedWidth !== null) setWidth(Number(savedWidth));
+  } catch {}
+
+  handle.hidden = false;
+  handle.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(event.pointerId);
+    drag = { start: event.clientX, width };
+    table.classList.add("is-resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (drag && handle.hasPointerCapture(event.pointerId)) setWidth(drag.width + event.clientX - drag.start);
+  });
+  handle.addEventListener("lostpointercapture", () => {
+    drag = null;
+    table.classList.remove("is-resizing");
+    saveWidth();
+  });
+  handle.addEventListener("keydown", (event) => {
+    const next = {
+      ArrowLeft: width - 16, ArrowRight: width + 16, Home: min, End: max,
+    }[event.key];
+    if (typeof next !== "number") return;
+    event.preventDefault();
+    setWidth(next);
+    saveWidth();
+  });
+})();
+</script>
 {% endblock %}
