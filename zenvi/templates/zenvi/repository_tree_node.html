@@ -1,0 +1,28 @@
+<details class="repository-folder"{% if folder.open %} open{% endif %} data-group="{{ folder.path }}">
+  <summary>
+    <span class="folder-label">{{ folder.name }}</span>
+    <span class="muted folder-count">{{ folder.count }} projeto{{ folder.count|pluralize }}</span>
+  </summary>
+  <div class="folder-children">
+    {% for child in folder.folders %}
+      {% include "zenvi/repository_tree_node.html" with folder=child %}
+    {% endfor %}
+    {% if folder.projects %}
+    <ul class="tree-projects">
+      {% for item in folder.projects %}
+        {% include "zenvi/repository_tree_project.html" %}
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if folder.documentation %}
+    <details class="repository-folder repository-docs">
+      <summary><span class="folder-label">Documentação</span> <span class="muted folder-count">{{ folder.documentation|length }} projeto{{ folder.documentation|length|pluralize }}</span></summary>
+      <ul class="folder-children tree-projects">
+        {% for item in folder.documentation %}
+          {% include "zenvi/repository_tree_project.html" %}
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </div>
+</details>

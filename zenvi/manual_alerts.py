@@ -95,6 +95,8 @@ def send_queued_alert(request_id, squad_id, subject, message):
             detail = "O solicitante perdeu a permissão de envio."
         elif delivery.asset is None or delivery.asset.squad_id != squad_id:
             detail = "O ativo mudou de squad após a confirmação."
+        elif delivery.asset.inventory_excluded or delivery.asset.legacy_since:
+            detail = "O ativo saiu do inventário monitorado após a confirmação."
         elif delivery.finding_key and not delivery.finding_id:
             detail = "O achado foi removido após a confirmação."
         elif delivery.channel == Channel.EMAIL:

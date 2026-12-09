@@ -77,13 +77,14 @@ def integration_origins(kind):
 def gitlab_project_in_scope(options, path):
     path = path.casefold()
     return any(path == project.casefold() for project in options.get("projects", [])) or any(
-        path.startswith(f"{group.casefold()}/") for group in options.get("groups", [])
+        path.startswith(f"{group.casefold()}/")
+        for group in (*options.get("groups", []), *options.get("legacy_groups", []))
     )
 
 
 def validate_connection_options(provider, options):
     accepted = {
-        "gitlab": {"base_url", "groups", "projects", "reports", "security_gate_job"},
+        "gitlab": {"base_url", "groups", "projects", "legacy_groups", "reports", "security_gate_job"},
         "github": {"organization", "repositories"},
         "openasm": {"base_url"},
         "claude": {"model"},
@@ -99,12 +100,13 @@ def validate_connection_options(provider, options):
             raise ValidationError("Informe uma origem HTTPS do GitLab sem caminho.")
         groups = options.get("groups", [])
         projects = options.get("projects", [])
-        if not isinstance(groups, list) or not isinstance(projects, list) or not (groups or projects):
+        legacy = options.get("legacy_groups", [])
+        if not all(isinstance(value, list) for value in (groups, projects, legacy)) or not (groups or projects or legacy):
             raise ValidationError("Informe pelo menos um grupo ou projeto GitLab.")
         if any(
             not isinstance(path, str) or not GROUP_PATH.fullmatch(path)
             or any(part in {".", ".."} for part in path.split("/"))
-            for path in (*groups, *projects)
+            for path in (*groups, *projects, *legacy)
         ) or any("/" not in project for project in projects):
             raise ValidationError("Informe caminhos válidos de grupos e projetos, como empresa/repositorio.")
         gate = options.get("security_gate_job", "")
@@ -213,7 +215,9 @@ class GitLab(Client):
             if not isinstance(rows, list):
                 raise IntegrationError("Lista inesperada na API GitLab.")
             yield from rows
-            if headers.get("X-Next-Page") == "" or len(rows) < 100:
+            next_page = headers.get("X-Next-Page")
+            link = headers.get("Link", "")
+            if not rows or next_page == "" or (next_page is None and 'rel="next"' not in link and len(rows) < 100):
                 return
         raise IntegrationError("Limite de páginas do GitLab atingido.")
 

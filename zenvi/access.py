@@ -45,8 +45,10 @@ def require_configuration(user):
         raise PermissionDenied
 
 
-def scoped_assets(user):
+def scoped_assets(user, *, include_inactive=False):
     assets = Asset.objects.select_related("product", "squad")
+    if not include_inactive:
+        assets = assets.filter(inventory_excluded=False, legacy_since__isnull=True)
     role = role_of(user)
     if role in {"owner", Role.ADMIN, Role.MANAGER, Role.SRE}:
         return assets

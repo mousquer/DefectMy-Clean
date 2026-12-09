@@ -350,7 +350,7 @@ class DashboardTests(TestCase):
         self.assertEqual(asset.commit_sha, "sample-commit")
         self.assertEqual(asset.owners, ["org"])
         self.client.force_login(self.dev)
-        inventory = self.client.get(reverse("zenvi:inventory"), {"q": "org/sample"})
+        inventory = self.client.get(reverse("zenvi:inventory"), {"q": "org/sample", "view": "list"})
         self.assertEqual(list(inventory.context["page"]), [])
         self.dev.membership.assets.add(asset)
         self.assertContains(self.client.get(reverse("zenvi:inventory"), {"q": "org/sample"}), "org/sample")
@@ -464,7 +464,7 @@ class DashboardTests(TestCase):
         self.asset_a.commit_author = "Autor de teste"
         self.asset_a.save(update_fields=["gitlab_id", "web_url", "commit_sha", "commit_author"])
         self.client.force_login(self.lead)
-        url = reverse("zenvi:inventory")
+        url = reverse("zenvi:inventory") + "?view=list"
         response = self.client.get(url)
         self.assertContains(response, 'href="https://gitlab.com/org/equipe/a">a</a>')
         self.assertContains(response, "1 vulnerabilidade aberta em a")
@@ -487,6 +487,49 @@ class DashboardTests(TestCase):
         self.assertContains(response, 'class="finding-count count-empty"')
         self.assertContains(response, "0 vulnerabilidades abertas em a")
 
+    def test_inventory_tree_groups_nested_paths_and_folds_documentation(self):
+        Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_path="org/platform/iac/project-one")
+        Asset.objects.filter(pk=self.asset_b.pk).update(gitlab_path="org/platform/iac/DOCUMENTACAO")
+        Asset.objects.filter(pk=self.asset_c.pk).update(
+            gitlab_path="org/legacy/project-three", legacy_since=timezone.now(),
+        )
+        url = reverse("zenvi:inventory")
+        self.client.force_login(self.owner)
+        page = self.client.get(url)
+        self.assertContains(page, 'data-group="org/platform/iac"')
+        self.assertContains(page, '<details class="repository-folder repository-docs">')
+        self.assertContains(page, "project-one")
+        self.assertNotContains(page, "project-three")
+        self.assertNotContains(self.client.get(url, {"hide_documentation": "on"}), "DOCUMENTACAO")
+        legacy = self.client.get(url, {"view": "legacy"})
+        self.assertContains(legacy, "project-three")
+        self.assertContains(legacy, "Descontinuação observada em")
+        self.assertNotContains(legacy, reverse("zenvi:alert_asset", args=[self.asset_c.pk]))
+        self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_c.pk])).status_code, 404)
+        self.client.force_login(self.lead)
+        self.assertNotContains(self.client.get(url), "DOCUMENTACAO")
+        self.assertNotContains(self.client.get(url, {"view": "legacy"}), "project-three")
+
+    def test_admin_can_clear_and_restore_only_projects_in_the_selected_connection(self):
+        self.client.force_login(self.lead)
+        url = reverse("zenvi:organize_inventory")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        scoped_url = f"{url}?connection={self.asset_a.connection_id}"
+        self.assertContains(self.client.get(scoped_url), "Aplicar a todos os 2 projetos")
+        self.assertEqual(self.client.post(scoped_url, {"action": "exclude", "whole_filter": "on"}).status_code, 302)
+        self.asset_a.refresh_from_db()
+        self.asset_b.refresh_from_db()
+        self.asset_c.refresh_from_db()
+        self.assertTrue(self.asset_a.inventory_excluded and self.asset_b.inventory_excluded)
+        self.assertFalse(self.asset_c.inventory_excluded)
+        self.assertTrue(Finding.objects.filter(pk=self.finding_a.pk).exists())
+        self.assertEqual(self.client.get(reverse("zenvi:finding", args=[self.finding_a.pk])).status_code, 404)
+        restore = f"{scoped_url}&state=excluded"
+        self.assertEqual(self.client.post(restore, {"action": "restore", "project": self.asset_a.pk}).status_code, 302)
+        self.asset_a.refresh_from_db()
+        self.assertFalse(self.asset_a.inventory_excluded)
+
     def test_inventory_filters_sort_and_counts_remain_scoped(self):
         Asset.objects.filter(pk=self.asset_a.pk).update(
             commit_at=timezone.now(), environments="Produção, Stage", languages={"Python": 90, "Shell": 10},
@@ -505,7 +548,7 @@ class DashboardTests(TestCase):
         row, = response.context["page"]
         self.assertEqual((row.pk, row.open_findings, row.sca_findings), (self.asset_a.pk, 1, 1))
         self.client.force_login(self.lead)
-        response = self.client.get(url, {"squad": self.group_b.pk})
+        response = self.client.get(url, {"squad": self.group_b.pk, "view": "list"})
         self.assertEqual(list(response.context["page"]), [])
         self.assertNotContains(response, "Squad B")
 
@@ -600,6 +643,15 @@ class DashboardTests(TestCase):
         self.assertTrue(nested.squad_automatic)
         self.assertEqual(nested.commit_author, "Autor de teste")
         self.assertEqual(Asset.objects.get(connection=connection, gitlab_id=33).squad, self.group_a)
+
+    def test_gitlab_pagination_uses_provider_next_page_even_for_short_responses(self):
+        gitlab = GitLab.__new__(GitLab)
+        with patch.object(gitlab, "json", side_effect=[
+            ([{"id": 1}], {"X-Next-Page": "2"}),
+            ([{"id": 2}], {"X-Next-Page": ""}),
+        ]) as fetch:
+            self.assertEqual(list(gitlab.pages("/api/v4/groups/1/projects")), [{"id": 1}, {"id": 2}])
+        self.assertEqual(fetch.call_args.kwargs["params"]["page"], 2)
 
     def test_gitlab_jobs_can_use_an_earlier_successful_pipeline(self):
         gitlab = GitLab.__new__(GitLab)
@@ -994,6 +1046,64 @@ class DashboardTests(TestCase):
         self.assertTrue(Asset.objects.get(connection=connection, gitlab_id=920).discoverable)
         self.asset_a.refresh_from_db()
         self.assertTrue(self.asset_a.discoverable)
+
+    def test_gitlab_sync_recovers_a_subgroup_and_saves_inventory_before_enrichment(self):
+        connection = self.asset_a.connection
+        connection.options = {"groups": ["org"]}
+        first = {"id": 51, "path_with_namespace": "org/docs/DOCUMENTACAO"}
+        nested = {"id": 52, "path_with_namespace": "org/private/child/service"}
+        results = {
+            "/api/v4/groups/org/projects": [first],
+            "/api/v4/groups/org/descendant_groups": [
+                {"full_path": "org/docs"}, {"full_path": "org/private/child"}, {"full_path": "other/private"},
+            ],
+            "/api/v4/groups/org%2Fprivate%2Fchild/projects": [nested],
+        }
+
+        def metadata(_project):
+            self.assertTrue(Asset.objects.filter(connection=connection, gitlab_id=52).exists())
+            return {}
+
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.pages.side_effect = lambda path, **_params: iter(results[path])
+            gitlab.project_metadata.side_effect = metadata
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            self.assertEqual(gitlab.project_metadata.call_count, 2)
+        self.assertTrue(Asset.objects.get(connection=connection, gitlab_id=52).discoverable)
+
+    def test_gitlab_preserves_local_exclusion_and_archived_legacy_movement(self):
+        connection = self.asset_a.connection
+        connection.options = {"groups": ["org"], "legacy_groups": ["org/legacy"]}
+        Asset.objects.filter(pk=self.asset_a.pk).update(gitlab_id=71, inventory_excluded=True)
+        Asset.objects.filter(pk=self.asset_b.pk).update(gitlab_id=72)
+        hidden = {"id": 71, "path_with_namespace": "org/equipe/a", "default_branch": "main"}
+        legacy = {"id": 72, "path_with_namespace": "org/legacy/b", "archived": True}
+
+        def pages(path, **params):
+            if path == "/api/v4/groups/org/projects":
+                self.assertEqual(params["archived"], "false")
+                return iter([hidden])
+            if path == "/api/v4/groups/org%2Flegacy/projects":
+                self.assertNotIn("archived", params)
+                return iter([legacy])
+            return iter([])
+
+        with patch("zenvi.sync.GitLab") as adapter:
+            gitlab = adapter.return_value
+            gitlab.pages.side_effect = pages
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            self.asset_b.refresh_from_db()
+            self.assertEqual(self.asset_b.gitlab_path, "org/legacy/b")
+            self.assertEqual(self.asset_b.squad, self.group_b)
+            observed = self.asset_b.legacy_since
+            self.assertIsNotNone(observed)
+            self.assertEqual(list(sync_gitlab(connection, self.owner)), [])
+            gitlab.project_metadata.assert_not_called()
+        self.asset_a.refresh_from_db()
+        self.asset_b.refresh_from_db()
+        self.assertTrue(self.asset_a.inventory_excluded)
+        self.assertEqual(self.asset_b.legacy_since, observed)
 
     def test_gitlab_sync_discovers_assets_and_tracks_feed_history(self):
         connection = self.asset_a.connection

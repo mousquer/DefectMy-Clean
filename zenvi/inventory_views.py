@@ -13,6 +13,7 @@ from dojo.models import Test_Import
 from .access import scoped_assets
 from .dashboards import findings_for, is_open, sca_scope
 from .models import Asset, ScanFeed, Squad
+from .repository_tree import documentation_name, repository_tree
 from .views import company_context, filter_query
 
 SORTS = {
@@ -42,13 +43,16 @@ class RepositoryFilters(forms.Form):
     squad = forms.ModelChoiceField(label="Squad", queryset=Squad.objects.none(), empty_label="Todos", required=False)
     environment = forms.ChoiceField(label="Ambiente", required=False)
     language = forms.ChoiceField(label="Linguagem", required=False)
+    hide_documentation = forms.BooleanField(label="Ocultar documentação pelo nome", required=False)
     findings = forms.ChoiceField(
         label="Vulnerabilidades", required=False,
         choices=(("", "Todas"), ("open", "Com achados abertos"), ("zero", "Zero achados abertos")),
     )
 
-    def __init__(self, *args, assets, **kwargs):
+    def __init__(self, *args, assets, legacy=False, **kwargs):
         super().__init__(*args, **kwargs)
+        if legacy:
+            self.fields.pop("findings")
         self.fields["squad"].queryset = Squad.objects.filter(pk__in=assets.values("squad_id")).order_by("name")
         environments = {}
         languages = set()
@@ -78,13 +82,27 @@ def sorting(request, key, direction):
     return links
 
 
+def view_link(request, view):
+    query = request.GET.copy()
+    query.pop("page", None)
+    query["view"] = view
+    return "?" + query.urlencode()
+
+
 @require_GET
 def inventory(request):
     context = company_context(request)
     if not context["has_inventory"]:
         raise PermissionDenied
-    assets = scoped_assets(request.user).filter(kind=Asset.Kind.REPOSITORY).select_related("connection")
-    form = RepositoryFilters(request.GET, assets=assets)
+    mode = request.GET.get("view") or ("list" if "order" in request.GET else "tree")
+    if mode not in {"list", "tree", "legacy"}:
+        mode = "tree"
+    assets = scoped_assets(request.user, include_inactive=mode == "legacy").filter(
+        kind=Asset.Kind.REPOSITORY, inventory_excluded=False, legacy_since__isnull=mode != "legacy",
+    ).select_related("connection")
+    if mode != "legacy":
+        assets = assets.filter(discoverable=True)
+    form = RepositoryFilters(request.GET, assets=assets, legacy=mode == "legacy")
     if form.is_valid():
         options = form.cleaned_data
         if options["q"]:
@@ -131,10 +149,26 @@ def inventory(request):
         direction = initial
     field = "repository_path_order" if field == "repository_path" else field
     sort = F(field).desc(nulls_last=True) if direction == "desc" else F(field).asc(nulls_last=True)
+    view_options = {
+        "form": form, "mode": mode, "tree_url": view_link(request, "tree"), "list_url": view_link(request, "list"),
+        "legacy_url": view_link(request, "legacy"), "order": key, "direction": direction,
+    }
+    if mode != "list":
+        leaves = rows.order_by("repository_path_order", "pk").values(
+            "pk", "gitlab_path", "github_path", "gitlab_id", "discoverable", "connection__enabled",
+            "connection__options", "web_url", "product__name", "open_findings", "legacy_since",
+        )
+        folders = repository_tree(leaves.iterator(chunk_size=200), hide_documentation=options.get("hide_documentation", False))
+        return render(request, "zenvi/inventory.html", {**context, **view_options, "folders": folders})
+
+    if options.get("hide_documentation"):
+        hidden = [pk for pk, path, github, product in rows.values_list("pk", "gitlab_path", "github_path", "product__name")
+                  if documentation_name((path or github or product).rsplit("/", 1)[-1])]
+        rows = rows.exclude(pk__in=hidden)
     page = Paginator(rows.order_by(sort, "repository_path_order", "pk"), 30).get_page(request.GET.get("page"))
     for asset in page:
         asset.display_languages = sorted(asset.languages, key=str.casefold) if isinstance(asset.languages, dict) else []
     return render(request, "zenvi/inventory.html", {
-        **context, "form": form, "page": page, "query": filter_query(request),
-        "columns": sorting(request, key, direction), "order": key, "direction": direction,
+        **context, **view_options, "page": page, "query": filter_query(request),
+        "columns": sorting(request, key, direction),
     })

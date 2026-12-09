@@ -9,7 +9,7 @@ from .providers import DATADOG_SITES, integration_origins, origin, validate_conn
 
 
 PROVIDERS = {
-    "gitlab": ("Inventário, commits, MRs, cards e artefatos de pipeline", ("base_url", "groups", "projects")),
+    "gitlab": ("Inventário, commits, MRs, cards e artefatos de pipeline", ("base_url", "groups", "projects", "legacy_groups")),
     "github": ("Inventário, commits, pull requests e linguagens", ("organization", "repositories")),
     "openasm": ("Importação de achados já registrados no OpenASM", ("base_url",)),
     "tenable": ("Relatórios de redes e aplicações web", ()),
@@ -33,6 +33,7 @@ ORIGIN_DEFAULTS = {"gitlab": "https://gitlab.com"}
 OPTION_LABELS = {
     "base_url": "Endereço HTTPS",
     "groups": "Grupos GitLab",
+    "legacy_groups": "Grupos de projetos descontinuados",
     "projects": "Projetos GitLab",
     "organization": "Organização GitHub",
     "repositories": "Repositórios GitHub",
@@ -42,7 +43,7 @@ OPTION_LABELS = {
     "region": "Região AWS",
     "account_id": "ID da conta AWS",
 }
-LIST_FIELDS = {"groups", "projects", "repositories"}
+LIST_FIELDS = {"groups", "projects", "repositories", "legacy_groups"}
 CREDENTIAL_LABELS = {
     "TOKEN": "Token de acesso",
     "API_KEY": "Chave de API",
@@ -76,7 +77,8 @@ class ProviderForm(forms.ModelForm):
             if name in LIST_FIELDS:
                 self.fields[name] = forms.CharField(
                     label=label, required=False, max_length=8000, widget=forms.Textarea(attrs={"rows": 2}),
-                    help_text="Um caminho por linha, sem o endereço do site.",
+                    help_text="Um caminho por linha. Inclui subgrupos e conserva só o inventário e o histórico."
+                    if name == "legacy_groups" else "Um caminho por linha, sem o endereço do site.",
                     initial="\n".join(options.get(name, [])),
                 )
             elif name == "site":

@@ -184,6 +184,8 @@ class Asset(models.Model):
     mr_at = models.DateTimeField("Última atividade de MR/PR", null=True, blank=True, editable=False)
     synced_at = models.DateTimeField(null=True, blank=True, editable=False)
     discoverable = models.BooleanField(default=True, editable=False)
+    inventory_excluded = models.BooleanField("Excluído do inventário", default=False, editable=False)
+    legacy_since = models.DateTimeField("Descontinuação observada em", null=True, blank=True, editable=False)
 
     class Meta:
         constraints = [

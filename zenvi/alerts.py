@@ -70,6 +70,8 @@ def candidate_findings(rule, today):
     findings = Finding.objects.filter(
         is_open(), duplicate=False, archived_at__isnull=True,
         test__engagement__product__zenvi_asset__squad=rule.squad,
+        test__engagement__product__zenvi_asset__inventory_excluded=False,
+        test__engagement__product__zenvi_asset__legacy_since__isnull=True,
     )
     severities = AlertRule.Severity.values
     findings = findings.filter(severity__in=severities[severities.index(rule.minimum_severity):])

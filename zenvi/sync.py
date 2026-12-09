@@ -69,7 +69,7 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
 
 
 @transaction.atomic
-def update_repository(connection, repository_id, metadata, *, squad_id=None):
+def update_repository(connection, repository_id, metadata, *, squad_id=None, legacy=None):
     from dojo.models import Product, Product_Type
 
     identifier = {f"{connection.provider}_id": repository_id}
@@ -85,7 +85,11 @@ def update_repository(connection, repository_id, metadata, *, squad_id=None):
         asset = Asset(product=product, connection=connection, **identifier)
     for field, value in metadata.items():
         setattr(asset, field, value)
-    if connection.provider == "gitlab" and (asset.squad_id is None or asset.squad_automatic):
+    if legacy is not None:
+        asset.legacy_since = (asset.legacy_since or timezone.now()) if legacy else None
+    if connection.provider == "gitlab" and (
+        asset.squad_id is None or (asset.squad_automatic and not asset.legacy_since)
+    ):
         asset.squad_id = squad_id
         asset.squad_automatic = squad_id is not None
     asset.synced_at = timezone.now()
@@ -94,20 +98,56 @@ def update_repository(connection, repository_id, metadata, *, squad_id=None):
     return asset
 
 
-def gitlab_projects(client, options, failures):
-    for group in options.get("groups", []):
+def is_legacy_gitlab_path(path, options):
+    return any(path.casefold().startswith(f"{group.casefold()}/") for group in options.get("legacy_groups", []))
+
+
+def gitlab_group_projects(client, group, options, failures):
+    prefix = f"{group.casefold()}/"
+    legacy_scope = any(
+        group.casefold() == legacy.casefold() or group.casefold().startswith(f"{legacy.casefold()}/")
+        for legacy in options.get("legacy_groups", [])
+    )
+    archive_filter = {} if legacy_scope else {"archived": "false"}
+    base = f"/api/v4/groups/{quote(group, safe='')}"
+    covered = set()
+    try:
+        for project in client.pages(
+            f"{base}/projects", include_subgroups="true", with_shared="false", **archive_filter,
+        ):
+            path = project["path_with_namespace"]
+            if path.casefold().startswith(prefix) and (not project.get("archived") or legacy_scope):
+                covered.add(path.rsplit("/", 1)[0].casefold())
+                yield project
+    except (IntegrationError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        failures.append((f"Grupo {group}: {safe_message(exc)}", Q(gitlab_path__istartswith=f"{group}/")))
+        return
+
+    try:
+        descendants = list(client.pages(f"{base}/descendant_groups", all_available="true"))
+    except (IntegrationError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        failures.append((f"Subgrupos de {group}: {safe_message(exc)}", Q(gitlab_path__istartswith=f"{group}/")))
+        return
+    for descendant in descendants:
+        path = descendant.get("full_path") if isinstance(descendant, dict) else None
+        if not isinstance(path, str) or not path.casefold().startswith(prefix) or path.casefold() in covered:
+            continue
         try:
-            projects = client.pages(
-                f"/api/v4/groups/{quote(group, safe='')}/projects",
-                include_subgroups="true", with_shared="false", archived="false",
-            )
-            prefix = f"{group.casefold()}/"
-            yield from (
-                project for project in projects
-                if project["path_with_namespace"].casefold().startswith(prefix) and not project.get("archived")
-            )
-        except (IntegrationError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            failures.append((f"Grupo {group}: {safe_message(exc)}", Q(gitlab_path__istartswith=f"{group}/")))
+            for project in client.pages(
+                f"/api/v4/groups/{quote(path, safe='')}/projects",
+                include_subgroups="false", with_shared="false", **archive_filter,
+            ):
+                namespace = project["path_with_namespace"].rsplit("/", 1)[0]
+                if namespace.casefold() == path.casefold() and (not project.get("archived") or legacy_scope):
+                    yield project
+        except (IntegrationError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            failures.append((f"Subgrupo {path}: {safe_message(exc)}", Q(gitlab_path__istartswith=f"{path}/")))
+
+
+def gitlab_projects(client, options, failures):
+    groups = {group.casefold(): group for group in (*options.get("groups", []), *options.get("legacy_groups", []))}
+    for group in groups.values():
+        yield from gitlab_group_projects(client, group, options, failures)
 
     for path in options.get("projects", []):
         try:
@@ -117,7 +157,7 @@ def gitlab_projects(client, options, failures):
             canonical_path = project.get("path_with_namespace") if project else None
             if not isinstance(canonical_path, str) or canonical_path.casefold() != path.casefold():
                 failures.append((f"Projeto {path}: não encontrado ou sem acesso para o token.", Q()))
-            elif project.get("archived"):
+            elif project.get("archived") and not is_legacy_gitlab_path(canonical_path, options):
                 failures.append((f"Projeto {path}: arquivado.", Q()))
             else:
                 yield project
@@ -128,6 +168,7 @@ def gitlab_projects(client, options, failures):
 def sync_gitlab(connection, user):
     client = GitLab(connection)
     seen = set()
+    discovered = []
     failures = []
     templates = {report["name"]: report for report in connection.options.get("reports", [])}
     squads = sorted(
@@ -150,13 +191,29 @@ def sync_gitlab(connection, user):
             "gitlab_path": path, "default_branch": project.get("default_branch") or "",
             "web_url": https_link(project.get("web_url")),
         }
+        squad_id = next((squad_id for prefix, squad_id in squads if path.casefold().startswith(prefix)), None)
+        legacy = is_legacy_gitlab_path(path, connection.options)
+        asset = update_repository(connection, identifier, metadata, squad_id=squad_id, legacy=legacy)
+        if not legacy and not asset.inventory_excluded:
+            discovered.append((project, asset, squad_id))
+
+    unseen = Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen)
+    for message, retry_scope in failures:
+        if retry_scope:
+            unseen = unseen.exclude(retry_scope)
+        yield message
+    unseen.update(discoverable=False)
+
+    for project, asset, squad_id in discovered:
+        identifier, path = asset.gitlab_id, asset.gitlab_path
         try:
-            metadata.update(client.project_metadata(project))
+            metadata = client.project_metadata(project)
+            asset = update_repository(connection, identifier, metadata, squad_id=squad_id)
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
             yield f"Projeto {path}: metadados incompletos. {safe_message(exc)}"
+        if asset.inventory_excluded or asset.legacy_since:
+            continue
         try:
-            squad_id = next((squad_id for prefix, squad_id in squads if path.casefold().startswith(prefix)), None)
-            asset = update_repository(connection, identifier, metadata, squad_id=squad_id)
             asset_feeds = ScanFeed.objects.filter(asset=asset, source=ScanFeed.Source.GITLAB)
             existing = {feed.name: feed for feed in asset_feeds}
             feeds = []
@@ -213,13 +270,8 @@ def sync_gitlab(connection, user):
                 )
             except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
-    unseen = Asset.objects.filter(connection=connection, gitlab_id__isnull=False).exclude(gitlab_id__in=seen)
-    for message, retry_scope in failures:
-        if retry_scope:
-            unseen = unseen.exclude(retry_scope)
-        yield message
-    unseen.update(discoverable=False)
-    yield from sync_references(connection, client, discovered_project_ids=seen)
+    active_ids = {asset.gitlab_id for _, asset, _ in discovered}
+    yield from sync_references(connection, client, discovered_project_ids=active_ids)
 
 
 def sync_github(connection):

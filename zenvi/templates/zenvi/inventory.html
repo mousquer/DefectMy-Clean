@@ -2,6 +2,16 @@
 {% block title %}Repositórios · {{ security_app_name }}{% endblock %}
 {% block content %}
 <style>
+  .repository-folder { border-bottom: 1px solid var(--line); }
+  .repository-folder summary { padding: .58rem .3rem; }
+  .repository-folder summary:hover { background: var(--surface-accent); }
+  .folder-count { margin-inline-start: .5rem; font-size: .83rem; font-weight: 500; }
+  .folder-children { margin-inline-start: .8rem; padding-inline-start: .8rem; border-inline-start: 1px solid var(--line); }
+  .tree-projects { list-style: none; margin-block: 0; padding: 0; }
+  .tree-project { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; padding: .55rem .35rem; }
+  .tree-project-name { flex: 1 0 min(100%, 14rem); overflow-wrap: anywhere; font-weight: 650; }
+  .tree-project > a:not(.finding-count) { font-size: .88rem; }
+  .repository-docs summary { font-weight: 550; }
   .repository-table { --repository-actions-width: 184px; min-width: calc(65rem + var(--repository-actions-width)); }
   .repository-actions-heading { position: relative; padding-inline-end: 1.45rem; }
   .repository-actions, .repository-actions-heading { width: var(--repository-actions-width); }
@@ -24,6 +34,12 @@
   .repository-table.is-resizing { cursor: col-resize; user-select: none; }
 </style>
 <h1>Repositórios</h1>
+<nav class="actions" aria-label="Visualização de repositórios">
+  <a class="button secondary" href="{{ tree_url }}"{% if mode == "tree" %} aria-current="page"{% endif %}>Grupos</a>
+  <a class="button secondary" href="{{ list_url }}"{% if mode == "list" %} aria-current="page"{% endif %}>Lista</a>
+  <a class="button secondary" href="{{ legacy_url }}"{% if mode == "legacy" %} aria-current="page"{% endif %}>Descontinuados</a>
+  {% if configure and not request.zenvi_preview %}<a href="{% url 'zenvi:organize_inventory' %}">Organizar inventário</a>{% endif %}
+</nav>
 <details>
   <summary>O que entra nos contadores?</summary>
   <p><strong>Vulnerabilidades</strong> conta todos os achados importados e abertos do repositório, de acordo com seu escopo. Duplicados, arquivados, mitigados, falsos positivos, fora do escopo e riscos aceitos ficam fora. Um achado pode ter mais de um CVE ou nenhum.</p>
@@ -32,13 +48,22 @@
 <p class="actions"><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
 <section class="panel">
   <form method="get" class="actions">
+    <input type="hidden" name="view" value="{{ mode }}">
     <input type="hidden" name="order" value="{{ order }}">
     <input type="hidden" name="direction" value="{{ direction }}">
     {% for field in form %}<div>{{ field.label_tag }} {{ field }} {{ field.errors }}</div>{% endfor %}
     <button>Filtrar</button>
-    <a href="{% url 'zenvi:inventory' %}">Limpar filtros</a>
+    <a href="{% url 'zenvi:inventory' %}?view={{ mode }}">Limpar filtros</a>
   </form>
 </section>
+{% if mode != "list" %}
+<section class="panel" aria-label="{% if mode == 'legacy' %}Projetos descontinuados{% else %}Projetos por grupo{% endif %}">
+  {% if mode == "legacy" %}<p class="muted">A data indica quando a sincronização observou o projeto no grupo de descontinuados.</p>{% endif %}
+  {% for folder in folders %}{% include "zenvi/repository_tree_node.html" %}{% empty %}
+    <p class="muted">Nenhum repositório disponível para estes filtros.</p>
+  {% endfor %}
+</section>
+{% else %}
 <section class="panel">
   <div class="table-wrap" role="region" aria-label="Lista de repositórios" tabindex="0">
     <table id="repository-list" class="repository-table">
@@ -169,4 +194,5 @@
   });
 })();
 </script>
+{% endif %}
 {% endblock %}

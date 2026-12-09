@@ -185,6 +185,14 @@ A consulta percorre as páginas do grupo e de seus subgrupos. Repositórios arqu
 | Movidesk | Token ou chave de API | Crie um vínculo com o ID e o link do ticket. |
 | Claude e Gemini | Token ou chave de API | Informe `{"model":"ID_DO_MODELO"}` nas opções. O resumo usa contagens agregadas. |
 
+### Organizar o inventário de repositórios
+
+Em **Repositórios → Grupos**, expanda o grupo raiz e os subgrupos para ver os projetos. Repositórios com nomes como `docs`, `wiki` ou `documentacao` ficam agrupados em **Documentação** dentro da pasta correspondente. Use **Lista** para os detalhes e a ordenação por coluna.
+
+Admin e Super Admin podem abrir **Organizar inventário** e retirar ou restaurar projetos selecionados. Para aplicar a todos os resultados do filtro de uma conexão, selecione a conexão e marque a opção de aplicar ao filtro inteiro. O histórico fica guardado. Projetos excluídos deixam de aparecer no painel operacional e permanecem excluídos nas próximas sincronizações.
+
+Cadastre os caminhos em **Conexões → GitLab → Grupos de projetos descontinuados**, um por linha. Projetos vistos nesses grupos, inclusive os arquivados, aparecem em **Repositórios → Descontinuados** sem voltar para o monitoramento. A data indica quando o DefectMy viu o projeto nesse grupo pela primeira vez. O inventário é salvo antes de consultar metadados e relatórios. A sincronização também verifica subgrupos visíveis que não trouxeram projetos na listagem principal. [API de grupos e subgrupos do GitLab](https://docs.gitlab.com/api/groups/#list-descendant-groups)
+
 ### GitLab, CVEs e cobertura
 
 Na conexão GitLab, preencha **Job de dependências do GitLab CI** com o nome real do job e **Arquivo do relatório de dependências** com o caminho publicado, por exemplo `gl-dependency-scanning-report.json`. Para configuração legada por JSON, use o exemplo abaixo.
