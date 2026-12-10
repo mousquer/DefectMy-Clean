@@ -22,7 +22,7 @@
       <td><a href="{% url 'zenvi:project_technology' asset.pk %}">{{ asset }}</a></td>
       <td>{{ asset.squad|default:"—" }}</td>
       <td>{% for row in evidence %}<div>{{ row.name }} <strong>{{ row.version }}</strong></div>{% empty %}Versão desconhecida{% endfor %}</td>
-      <td>{% for row in evidence %}<div><code>{{ row.source }}</code></div>{% endfor %}
+      <td>{% for row in evidence %}<div><code>{{ row.source }}</code>{% if row.basis %} · {{ row.basis }}{% endif %}</div>{% endfor %}
       {% if evidence and asset.evidence_commit != asset.commit_sha %}<strong>Commit anterior</strong>{% endif %}</td>
     </tr>
   {% empty %}<tr><td colspan="5">Nenhum projeto para os filtros informados.</td></tr>{% endfor %}</tbody>

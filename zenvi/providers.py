@@ -23,6 +23,12 @@ class IntegrationError(Exception):
     """Safe to show in an integration status without credentials or response data."""
 
 
+class HttpIntegrationError(IntegrationError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Provedor respondeu HTTP {status}.")
+
+
 class ResponseTooLarge(IntegrationError):
     pass
 
@@ -164,10 +170,10 @@ class Client:
 
     def request(
         self, method, path, *, missing=False, download=False, timeout=(8, 45),
-        max_bytes=MAX_REPORT_BYTES, accept="application/json", **kwargs,
+        max_bytes=MAX_REPORT_BYTES, accept="application/json", header_overrides=None, **kwargs,
     ):
         url = self.base + path
-        headers = {"Accept": accept, **self.headers}
+        headers = {"Accept": accept, **self.headers, **(header_overrides or {})}
         try:
             for _ in range(4):
                 check_cancellation()
@@ -188,7 +194,7 @@ class Client:
                             raise IntegrationError("Origem do redirecionamento de artefato fora da lista autorizada.")
                         continue
                     if not 200 <= response.status_code < 300:
-                        raise IntegrationError(f"Provedor respondeu HTTP {response.status_code}.")
+                        raise HttpIntegrationError(response.status_code)
                     content = bytearray()
                     for chunk in response.iter_content(chunk_size=65536):
                         content.extend(chunk)
@@ -300,9 +306,28 @@ class GitLab(Client):
 
 class Tenable(Client):
     def __init__(self, connection):
-        access_key = secret(connection, "ACCESS_KEY")
-        secret_key = secret(connection, "SECRET_KEY")
-        super().__init__("https://cloud.tenable.com", {"X-ApiKeys": f"accessKey={access_key}; secretKey={secret_key}"})
+        access_key = secret(connection, "ACCESS_KEY").strip()
+        secret_key = secret(connection, "SECRET_KEY").strip()
+        if not access_key or not secret_key or any(ch.isspace() or ch in ";=" for ch in access_key + secret_key):
+            raise IntegrationError("As chaves Tenable devem conter apenas o valor, sem espaços ou prefixos.")
+        super().__init__("https://cloud.tenable.com", {"X-ApiKeys": f"accessKey={access_key}; secretKey={secret_key};"})
+
+    def request(self, method, path, **options):
+        try:
+            return super().request(method, path, **options)
+        except HttpIntegrationError as exc:
+            if exc.status in {401, 403}:
+                product = "WAS" if path.startswith("/was/") else "Redes"
+                reason = (
+                    "verifique se o par de chaves Cloud está ativo e pertence à mesma conta"
+                    if exc.status == 401 else "a conta não tem autorização para esta operação ou fonte"
+                )
+                raise IntegrationError(f"Tenable {product} HTTP {exc.status}: {reason}.") from exc
+            raise
+
+    def test_access(self, *, was=False):
+        path = "/was/v1/export/vulns/status" if was else "/scans"
+        self.request("GET", path, timeout=(4, 12), max_bytes=2 * 1024 * 1024, params=None if was else {"limit": 1})
 
     def poll(self, path, ready):
         for _ in range(36):
@@ -328,7 +353,7 @@ class Tenable(Client):
         except (KeyError, TypeError, ValueError) as exc:
             raise IntegrationError("A resposta JSON da exportação de rede veio sem um ID de arquivo válido.") from exc
         self.poll(f"{path}/{file_id}/status", {"ready"})
-        report = self.request("GET", f"{path}/{file_id}/download")[0]
+        report = self.request("GET", f"{path}/{file_id}/download", accept="application/octet-stream")[0]
         try:
             document = fromstring(report)
         except (ParseError, DefusedXmlException, TypeError, ValueError, LookupError) as exc:

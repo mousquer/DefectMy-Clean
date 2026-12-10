@@ -51,10 +51,11 @@ def update_technology_inventory(client, asset, project):
             deployments = [row for row in asset.deployment_urls if row.get("source") == "Ambientes GitLab"]
     changes = {}
     if not asset.evidence_at or asset.evidence_commit != asset.commit_sha:
-        technologies, declared = repository_evidence(
-            client, asset.github_path if github else asset.gitlab_id, asset.commit_sha or asset.default_branch, github=github,
+        technologies, declared, deployment = repository_evidence(
+            client, asset.github_path if github else asset.gitlab_id, asset.commit_sha or asset.default_branch,
+            github=github, with_deployments=True,
         )
-        changes = {"technology_evidence": technologies, "evidence_commit": asset.commit_sha}
+        changes = {"technology_evidence": technologies, "evidence_commit": asset.commit_sha, "deployment_evidence": deployment}
     else:
         declared = [row for row in asset.deployment_urls if row.get("source") not in {"Ambientes GitLab", "Página inicial do GitHub"}]
     return Asset.objects.filter(

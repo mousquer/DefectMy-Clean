@@ -36,7 +36,8 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
     if feed.scan_type not in {value for value, _label in get_choices_sorted()}:
         raise IntegrationError("Parser desconhecido. Consulte os tipos de scan no DefectDojo.")
     kind = feed.scan_type
-    digest = hashlib.sha256(kind.encode() + b"\0" + data).hexdigest()
+    identity = "Tenable Scan v2" if kind == "Tenable Scan" else kind
+    digest = hashlib.sha256(identity.encode() + b"\0" + data).hexdigest()
     if digest == feed.last_digest and feed.test_id and job_id is None:
         return False
     asset = feed.asset

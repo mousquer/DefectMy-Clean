@@ -1,10 +1,13 @@
 from django.urls import path
 
-from . import calendar_views, catalog_views, connection_views, gitlab_evidence_views, host_views, inventory_manage_views, inventory_views, manual_alert_views, repository_views, squad_views, tenable_views, view_as, views
+from . import calendar_views, catalog_views, central_views, connection_views, gitlab_evidence_views, host_views, inventory_manage_views, inventory_views, manual_alert_views, repository_views, squad_views, tenable_views, view_as, views
 
 app_name = "zenvi"
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("central/", central_views.central_dashboard, name="central_dashboard"),
+    path("repositorios/<int:asset_id>/seguranca/", central_views.project_security, name="project_security"),
+    path("conexoes/<int:connection_id>/testar-tenable/", connection_views.test_tenable, name="test_tenable"),
     path("host/", host_views.host_page, name="host"),
     path("host/status/", host_views.host_status, name="host_status"),
     path("conexoes/", connection_views.connections, name="connections"),

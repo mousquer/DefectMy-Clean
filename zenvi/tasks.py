@@ -30,6 +30,13 @@ def refresh_repository_evidence(**_task_context):
     refresh_repository_inventory()
 
 
+@shared_task(name="zenvi.tasks.refresh_repository_security", ignore_result=True, soft_time_limit=240, time_limit=270)
+def refresh_repository_security(asset_id=None, **_task_context):
+    from .repository_security import refresh_security_reports
+
+    return refresh_security_reports(asset_id=asset_id)
+
+
 @shared_task(
     name="zenvi.tasks.synchronize_connections", ignore_result=True,
     soft_time_limit=780, time_limit=810,

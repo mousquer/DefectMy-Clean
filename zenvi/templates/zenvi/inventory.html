@@ -97,6 +97,7 @@
         <td>
           <div class="repository-actions">
             <a class="button secondary repository-action" href="{% url 'zenvi:project_technology' asset.pk %}">Tecnologias e endpoints</a>
+            <a class="button secondary repository-action" href="{% url 'zenvi:project_security' asset.pk %}">Relatório do provedor{% if asset.provider_findings %} · {{ asset.provider_findings }}{% endif %}</a>
             {% if asset.gitlab_id %}
               <a class="button secondary repository-action" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
                  aria-label="Buscar no código em {{ asset.repository_name }}">

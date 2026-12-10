@@ -15,7 +15,7 @@ RUNTIMES = {
     ("python", "python"): "Python", ("nodejs", "node.js"): "Node.js", ("golang", "go"): "Go",
     ("ruby-lang", "ruby"): "Ruby", ("php", "php"): "PHP", ("rust-lang", "rust"): "Rust",
     ("oracle", "jdk"): "Java", ("oracle", "jre"): "Java", ("openjdk", "openjdk"): "Java",
-    ("microsoft", ".net"): ".NET", ("microsoft", ".net_core"): ".NET",
+    ("microsoft", ".net"): ".NET", ("microsoft", ".net_core"): ".NET", ("microsoft", "asp.net_core"): "ASP.NET Core",
     ("djangoproject", "django"): "Django", ("palletsprojects", "flask"): "Flask",
     ("vercel", "next.js"): "Next.js", ("expressjs", "express"): "Express", ("facebook", "react"): "React",
 }

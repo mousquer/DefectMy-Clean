@@ -129,7 +129,8 @@
       {% if has_inventory %}<a href="{% url 'zenvi:dashboard' %}?view=executivo"{% if route == 'dashboard' and request.GET.view == 'executivo' %} aria-current="page"{% endif %}>Executivo</a>{% endif %}
       {% if has_inventory %}<a href="{% url 'zenvi:inventory' %}"{% if route == 'inventory' %} aria-current="page"{% endif %}>Repositórios</a>{% endif %}
       {% if has_inventory %}<a href="{% url 'zenvi:technologies' %}"{% if route == 'technologies' %} aria-current="page"{% endif %}>Tecnologias</a>{% endif %}
-      {% if has_inventory %}<a href="{% url 'zenvi:cve_lookup' %}"{% if route == 'cve_lookup' %} aria-current="page"{% endif %}>CVEs</a>{% endif %}
+      {% if has_calendar %}<a href="{% url 'zenvi:central_dashboard' %}"{% if route == 'central_dashboard' %} aria-current="page"{% endif %}>Dashboard Central</a>{% endif %}
+      {% if has_calendar %}<a href="{% url 'zenvi:cve_lookup' %}"{% if route == 'cve_lookup' %} aria-current="page"{% endif %}>CVEs</a>{% endif %}
       {% if has_infrastructure %}<a href="{% url 'zenvi:infrastructure' %}"{% if route == 'infrastructure' %} aria-current="page"{% endif %}>Infraestrutura</a>{% endif %}
       {% if has_inventory %}<a href="{% url 'zenvi:code_search' %}"{% if route == 'code_search' %} aria-current="page"{% endif %}>Busca de código</a>{% endif %}
       {% if has_inventory %}<a href="{% url 'zenvi:leaks' %}"{% if route == 'leaks' %} aria-current="page"{% endif %}>Vazamentos</a>{% endif %}

@@ -1,4 +1,5 @@
 import hashlib
+import re
 from datetime import UTC, datetime
 
 from django.utils.dateparse import parse_datetime
@@ -115,8 +116,18 @@ def normalize_datadog(row):
     envelope = row["attributes"]
     fields = envelope["attributes"]
     title = fields.get("title") or fields.get("rule_name") or fields.get("name") or "Achado do Datadog"
+    identifiers = fields.get("cve_ids") or fields.get("cve_id") or fields.get("cve") or []
+    identifiers = [identifiers] if isinstance(identifiers, str) else list(identifiers) if isinstance(identifiers, list) else []
+    structured = fields.get("vulnerabilities") or []
+    for item in structured if isinstance(structured, list) else []:
+        if isinstance(item, dict):
+            identifiers.extend(item.get(key) for key in ("cve", "cve_id", "id"))
+        elif isinstance(item, str):
+            identifiers.append(item)
+    for field in ("rule_id", "rule_name"):
+        identifiers.extend(re.findall(r"\bCVE-\d{4}-\d{4,}\b", str(fields.get(field) or ""), re.I))
     return report_finding(
         row["id"], title, fields.get("description"), fields.get("remediation") or "",
-        fields.get("severity"), fields.get("cve_ids") or fields.get("cve_id") or fields.get("cve") or [],
+        fields.get("severity"), identifiers,
         fields.get("first_seen") or envelope.get("timestamp"),
     )

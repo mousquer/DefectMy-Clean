@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -6,11 +7,15 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Product, Product_Type
+from dojo.models import Engagement, Finding, Product, Product_Type, Test, Test_Type
 
 from .code_search import Match, SearchResult
 from .cve_catalog import refresh_catalog
-from .models import Asset, Connection, CveRecord, Membership, ScanFeed, Squad
+from .deployment_evidence import deployment_rows, dotnet_evidence
+from .importers import reported_cves
+from .models import Asset, Connection, CveRecord, Membership, RepositoryAlert, ScanFeed, Squad
+from .providers import HttpIntegrationError
+from .repository_security import github_alerts, refresh_security_reports
 from .repository_refresh import refresh_repository_inventory
 from .technology_inventory import endpoint_url, repository_evidence
 from .tenable_inventory import exclusion_keys, prepare_network_report
@@ -183,3 +188,142 @@ class InventoryExtensionTests(TestCase):
         self.assertEqual(self.client.get(reverse("zenvi:infrastructure")).status_code, 200)
         self.assertEqual(self.client.get(reverse("zenvi:tenable_findings", args=[feed.pk])).status_code, 404)
         self.assertEqual(self.client.post(scope, {}).status_code, 403)
+
+    def test_gitlab_ultimate_keeps_severity_counts_and_complete_snapshot(self):
+        self.gitlab.options = {"projects": [self.project.gitlab_path]}
+        self.gitlab.save(update_fields=["options"])
+        context = {"state": "DETECTED", "reportType": "DEPENDENCY_SCANNING", "detectedAt": "2026-12-01T11:00:00Z"}
+        rows = [
+            {
+                **context, "id": str(number), "title": f"Achado {number}", "severity": "CRITICAL" if number < 4 else "HIGH",
+                "identifiers": [{"externalId": "CVE-2026-12345"}], "vulnerabilityPath": f"/org/repo/-/security/vulnerabilities/{number}",
+            }
+            for number in range(31)
+        ]
+
+        def response(path, **options):
+            if path.startswith("/api/v4/projects"):
+                return {"path_with_namespace": self.project.gitlab_path}, {}
+            cursor = options["json"]["variables"]["after"]
+            self.assertEqual(options["method"], "POST")
+            self.assertEqual(options["header_overrides"], {"Authorization": "Bearer fake-token"})
+            self.assertIn("query ProjectSecurityReport", options["json"]["query"])
+            return {"data": {"project": {"vulnerabilities": {
+                "nodes": rows[4:] if cursor else rows[:4],
+                "pageInfo": {"hasNextPage": not cursor, "endCursor": None if cursor else "next-batch"},
+            }}}}, {}
+
+        with patch.dict("zenvi.repository_security.CLIENTS", {"gitlab": lambda connection: SimpleNamespace(base="https://gitlab.com", headers={"PRIVATE-TOKEN": "fake-token"}, json=response)}):
+            self.assertEqual(refresh_security_reports(asset_id=self.project.pk), 1)
+            self.assertEqual(refresh_security_reports(asset_id=self.project.pk), 1)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.security_status["gitlab"]["counts"], {"CRITICAL": 4, "HIGH": 27})
+        self.assertEqual(RepositoryAlert.objects.filter(asset=self.project).count(), 31)
+
+        def denied(path, **options):
+            if path == "/api/graphql":
+                return {"data": {"project": {"vulnerabilities": None}}}, {}
+            return {"path_with_namespace": self.project.gitlab_path}, {}
+
+        with patch.dict("zenvi.repository_security.CLIENTS", {"gitlab": lambda connection: SimpleNamespace(base="https://gitlab.com", headers={}, json=denied)}):
+            refresh_security_reports(asset_id=self.project.pk)
+        self.project.refresh_from_db()
+        self.assertIn("read_api", self.project.security_status["gitlab"]["error"])
+        self.assertEqual(RepositoryAlert.objects.filter(asset=self.project, present=True).count(), 31)
+        self.client.force_login(self.dev)
+        page = self.client.get(reverse("zenvi:project_security", args=[self.project.pk]), {"severity": "CRITICAL"})
+        self.assertContains(page, "Críticas 4")
+        self.assertContains(page, "Altas 27")
+        self.assertEqual(page.context["page"].paginator.count, 4)
+
+    def test_github_follows_cursor_and_keeps_cve_from_advisory(self):
+        path = "/repos/empresa/plataforma/dependabot/alerts"
+        advisory = {"summary": "Atualização pendente", "severity": "high", "identifiers": [{"value": "CVE-2026-12345"}]}
+        calls = []
+
+        def response(url, **options):
+            calls.append(options["params"])
+            number = len(calls)
+            return [{"number": number, "state": "open", "security_advisory": advisory}], {
+                "Link": f'<https://api.github.com{path}?after=987>; rel="next"' if number == 1 else "",
+            }
+
+        client = SimpleNamespace(base="https://api.github.com", json=response)
+        items = list(github_alerts(client, SimpleNamespace(github_path="empresa/plataforma"), "dependabot"))
+        self.assertEqual(calls, [{"per_page": 60}, {"per_page": 60, "after": "987"}])
+        self.assertTrue(all(item["cves"] == ["CVE-2026-12345"] for item in items))
+
+    def test_cve_lookup_includes_direct_repository_alerts_and_imported_infrastructure(self):
+        identifier = "CVE-2026-12345"
+        RepositoryAlert.objects.create(asset=self.project, source="gitlab", external_id="unique", title="Alerta GitLab",
+                                       cves=[identifier], state="DETECTED", severity="HIGH", is_open=True)
+        infra = Asset.objects.create(
+            kind=Asset.Kind.NETWORK, product=Product.objects.create(name="Infra de teste", description="Infra", prod_type=self.group),
+        )
+        today = timezone.localdate()
+        engagement = Engagement.objects.create(product=infra.product, name="Redes", target_start=today, target_end=today)
+        test_type = Test_Type.objects.create(name="Relatório de redes sintético")
+        test = Test.objects.create(engagement=engagement, test_type=test_type, target_start=timezone.now(), target_end=timezone.now())
+        feed = ScanFeed.objects.create(asset=infra, source="network", name="test-network", category="infra", scan_type="Tenable Scan", test=test)
+        Finding.objects.create(test=feed.test, title="Achado Redes", description="Teste", severity="Critical", reporter=self.admin, cve=identifier)
+        with patch("zenvi.catalog_views.find_record", return_value=None):
+            self.client.force_login(self.admin)
+            page = self.client.get(reverse("zenvi:cve_lookup"), {"cve": identifier})
+            self.assertContains(page, "Alerta GitLab")
+            self.assertContains(page, "Achado Redes")
+            self.assertContains(page, "Tenable Redes")
+            self.client.force_login(self.dev)
+            page = self.client.get(reverse("zenvi:cve_lookup"), {"cve": identifier})
+            self.assertContains(page, "Alerta GitLab")
+            self.assertNotContains(page, "Achado Redes")
+
+    def test_dotnet_yaml_argo_and_tenable_exact_host_correlation(self):
+        targets = dotnet_evidence("src/App.csproj", "<Project><TargetFrameworks>net8.0;net10.0</TargetFrameworks></Project>")
+        self.assertEqual({row["version"] for row in targets}, {"net8.0", "net10.0"})
+        self.assertFalse(any(row["exact"] for row in targets))
+        yaml = """
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: projeto-teste
+spec:
+  source:
+    repoURL: https://gitlab.com/empresa/plataforma/busca-com-resultado.git
+    path: deploy/poc
+    targetRevision: main
+  destination:
+    namespace: testes
+"""
+        self.empty.deployment_evidence = deployment_rows(yaml, "argo/example.yaml")
+        self.empty.save(update_fields=["deployment_evidence"])
+        self.project.web_url = "https://gitlab.com/empresa/plataforma/busca-com-resultado"
+        self.project.published_urls = "https://api.example.com"
+        self.project.application_kind = "backend"
+        self.project.deployment_evidence = [
+            {"kind": "Deployment", "name": "app-kube", "file": "deploy/poc/app.yaml", "namespace": "testes"},
+        ]
+        self.project.save(update_fields=["web_url", "published_urls", "application_kind", "deployment_evidence"])
+        ScanFeed.objects.create(asset=self.empty, connection=self.tenable, source="network", category="infra",
+                                name="rede-poc", scan_type="Tenable Scan", tenable_hosts=[{"fqdn": "api.example.com"}])
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("zenvi:central_dashboard"), {"exposure": "public", "kind": "backend", "provider": "gitlab"})
+        self.assertContains(page, "projeto-teste")
+        self.assertContains(page, "testes")
+        self.assertContains(page, "api.example.com")
+        self.assertContains(page, "rede-poc")
+        self.assertContains(page, "app-kube")
+        self.assertEqual(page.context["page"].object_list[0]["argo"][0]["related"][0]["name"], "app-kube")
+        self.assertNotContains(page, self.restricted.gitlab_path)
+
+    def test_tenable_diagnosis_separates_401_and_does_not_echo_the_pair(self):
+        self.client.force_login(self.admin)
+        with patch("zenvi.providers.secret", side_effect=["access-pair", "secret-pair"]), patch(
+            "zenvi.providers.Client.request", side_effect=HttpIntegrationError(401),
+        ) as request:
+            reply = self.client.post(reverse("zenvi:test_tenable", args=[self.tenable.pk]), {"product": "was"}, follow=True)
+        self.assertContains(reply, "Tenable WAS HTTP 401")
+        self.assertNotContains(reply, "secret-pair")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args, ("GET", "/was/v1/export/vulns/status"))
+        report = b'<Report><ReportItem pluginName="Exemplo"><cve>CVE-2026-12345</cve><cve>CVE-2026-54321</cve></ReportItem></Report>'
+        self.assertEqual(reported_cves("Tenable Scan", report)[("tenable", "Exemplo")], ["CVE-2026-12345", "CVE-2026-54321"])

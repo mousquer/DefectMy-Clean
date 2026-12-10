@@ -18,6 +18,7 @@ from .google_chat import post_notice
 from .integration_credentials import write_credentials
 from .integration_sync import SYNC_PROVIDERS, enqueue_sync, request_sync_stop, sync_status
 from .models import Connection, IntegrationOrigin, ScanFeed
+from .providers import IntegrationError, Tenable
 from .views import company_context
 
 
@@ -134,6 +135,24 @@ def connection_stop(request, connection_id):
         messages.info(request, "Essa execução já terminou ou a solicitação de parada já foi registrada.")
     if request.POST.get("from_list") == "1":
         return redirect("zenvi:connections")
+    return redirect("zenvi:connection_edit", connection_id=connection.pk)
+
+
+@never_cache
+@require_POST
+def test_tenable(request, connection_id):
+    require_configuration(request.user)
+    if getattr(request, "zenvi_preview", None):
+        raise PermissionDenied
+    connection = get_object_or_404(connections_queryset(), pk=connection_id, provider=Connection.Provider.TENABLE)
+    was = request.POST.get("product") == "was"
+    label = "WAS" if was else "Redes"
+    try:
+        Tenable(connection).test_access(was=was)
+    except IntegrationError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, f"Tenable {label} aceitou as chaves para consulta. A exportação pode exigir permissões adicionais.")
     return redirect("zenvi:connection_edit", connection_id=connection.pk)
 
 

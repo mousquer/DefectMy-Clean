@@ -1,0 +1,58 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Dashboard Central · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Dashboard Central</h1>
+<p class="actions">
+  {% if has_inventory %}<a href="{% url 'zenvi:technologies' %}">Linguagens e frameworks</a>{% endif %}
+  <a href="{% url 'zenvi:cve_lookup' %}">Consultar CVEs</a>
+  {% if has_infrastructure %}<a href="{% url 'zenvi:infrastructure' %}">Ver hosts e achados Tenable</a>{% endif %}
+</p>
+<section class="panel">
+  <h2>Achados abertos importados</h2>
+  <ul>{% for label, count in sources %}<li>{{ label }} · {{ count }}</li>{% empty %}<li>Nenhum achado aberto neste escopo.</li>{% endfor %}</ul>
+</section>
+{% if has_inventory %}
+<section class="panel">
+  <form method="get" class="actions">
+    <div><label for="central-query">Projeto ou domínio</label><input id="central-query" name="q" value="{{ term }}"></div>
+    <div><label for="central-kind">Tipo de aplicação</label><select id="central-kind" name="kind">
+      <option value="">Todos</option>{% for key, label in kinds %}<option value="{{ key }}"{% if key == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      <option value="unknown"{% if kind == "unknown" %} selected{% endif %}>Não classificado</option>
+    </select></div>
+    <div><label for="central-exposure">Exposição</label><select id="central-exposure" name="exposure">
+      <option value="">Todas</option><option value="public"{% if exposure == "public" %} selected{% endif %}>Pública confirmada</option>
+      <option value="internal"{% if exposure == "internal" %} selected{% endif %}>Interna confirmada</option>
+      <option value="declared"{% if exposure == "declared" %} selected{% endif %}>Endpoint a confirmar</option>
+      <option value="unknown"{% if exposure == "unknown" %} selected{% endif %}>Sem evidência</option>
+    </select></div>
+    <div><label for="central-provider">Provedor</label><select id="central-provider" name="provider"><option value="">Todos</option><option value="gitlab"{% if provider == 'gitlab' %} selected{% endif %}>GitLab</option><option value="github"{% if provider == 'github' %} selected{% endif %}>GitHub</option></select></div>
+    <div><label for="central-language">Linguagem</label><input id="central-language" name="language" value="{{ language }}"></div>
+    <button>Filtrar</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Projetos e implantação</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Repositório</th><th>Tipo</th><th>Endpoints e exposição</th><th>Segurança</th><th>Argo CD e Kubernetes</th></tr></thead>
+    <tbody>{% for row in page %}
+      <tr>
+        <td><a href="{% url 'zenvi:project_technology' row.asset.pk %}">{{ row.asset }}</a><div class="muted">{{ row.languages|join:", " }}</div></td>
+        <td>{{ row.kind }}<div class="muted">{{ row.basis }}</div></td>
+        <td>{% if row.exposure == "public" %}Pública confirmada{% elif row.exposure == "internal" %}Interna confirmada{% elif row.exposure == "declared" %}A confirmar{% else %}Sem evidência{% endif %}
+        <ul>{% for item in row.endpoints %}<li class="wrap"><a href="{{ item.url }}">{{ item.url }}</a> · {{ item.source }}{% if item.environment %} · {{ item.environment }}{% endif %}</li>{% endfor %}</ul></td>
+        <td><a href="{% url 'zenvi:project_security' row.asset.pk %}">Relatórios dos provedores{% if row.alerts %} · {{ row.alerts }} abertos{% endif %}</a></td>
+        <td>
+          {% for item in row.argo %}<p>{{ item.kind }} · {{ item.name }}{% if item.namespace %} · {{ item.namespace }}{% endif %}{% if item.revision %} · {{ item.revision }}{% endif %}
+            <br><small>{{ item.asset }} · <code>{{ item.file }}</code>{% if item.path %} → <code>{{ item.path }}</code>{% endif %}</small></p>
+            {% if item.related %}<ul>{% for manifest in item.related %}<li>{{ manifest.kind }} · {{ manifest.name }} · <code>{{ manifest.file }}</code></li>{% endfor %}</ul>{% endif %}{% endfor %}
+          {% for item in row.manifests %}<p>{{ item.kind }} · {{ item.name }}{% if item.namespace %} · {{ item.namespace }}{% endif %} <code>{{ item.file }}</code></p>{% endfor %}
+          {% for feed_id, name in row.tenable %}<p>Mesmo host no Tenable · <a href="{% url 'zenvi:tenable_findings' feed_id %}">{{ name }}</a></p>{% endfor %}
+          {% if not row.argo and not row.manifests and not row.tenable %}Sem evidência coletada{% endif %}
+        </td>
+      </tr>
+    {% empty %}<tr><td colspan="5">Nenhum projeto para este filtro.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endif %}
+{% endblock %}

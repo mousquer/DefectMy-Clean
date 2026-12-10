@@ -3,6 +3,7 @@
 {% block content %}
 <p><a href="{% url 'zenvi:inventory' %}">← Repositórios</a></p>
 <h1 class="wrap">{{ asset }}</h1>
+<p><a href="{% url 'zenvi:project_security' asset.pk %}">Relatório de segurança do provedor</a></p>
 <section class="panel">
   <h2>Endpoints do projeto</h2>
   {% for item in endpoints %}
@@ -20,7 +21,7 @@
   <h2>Versões registradas</h2>
   {% if stale %}<p>As evidências são de um commit anterior. Sincronize a conexão para atualizar.</p>{% endif %}
   {% for row in asset.technology_evidence %}
-    <p>{{ row.name }} <strong>{{ row.version }}</strong> · <code>{{ row.source }}</code></p>
+    <p>{{ row.name }} <strong>{{ row.version }}</strong> · <code>{{ row.source }}</code>{% if row.basis %} · {{ row.basis }}{% endif %}</p>
   {% empty %}<p>Nenhuma versão identificada nos arquivos de configuração consultados.</p>{% endfor %}
 </section>
 {% endblock %}

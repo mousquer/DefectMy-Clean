@@ -34,6 +34,7 @@ def prepare_network_report(report, excluded):
             host_key = properties.get("host-ip") or name
             systems = [line.strip()[:200] for line in properties.get("operating-system", "").splitlines() if line.strip()]
             entry = hosts.setdefault(host_key, {"name": name[:200], "ip": properties.get("host-ip", "")[:80], "systems": [], "findings": 0})
+            entry["fqdn"] = properties.get("host-fqdn", "")[:200]
             entry["uuid"] = next((properties[key][:80] for key in ("host-uuid", "tenable-uuid", "asset-uuid") if properties.get(key)), "")
             entry["systems"] = sorted(set(entry["systems"] + systems))[:12]
             entry["findings"] += sum(item.get("severity", "0") in {"1", "2", "3", "4"} for item in host.findall("ReportItem"))

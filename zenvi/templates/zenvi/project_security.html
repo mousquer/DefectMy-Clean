@@ -1,0 +1,25 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Segurança do repositório · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:central_dashboard' %}">← Dashboard Central</a></p>
+<h1>{{ asset }}</h1>
+<section class="panel">
+  <h2>Relatórios do provedor</h2>
+  {% for name, status in providers %}
+    <p><strong>{{ name }}</strong>{% if status.success_at %} · Última leitura {{ status.success_at }}{% endif %}
+      {% if status.error %}<span class="critical"> · {{ status.error }}</span>{% endif %}</p>
+    {% if status.success_at %}<p><a href="?severity=CRITICAL">Críticas {{ status.counts.CRITICAL|default:"0" }}</a> · <a href="?severity=HIGH">Altas {{ status.counts.HIGH|default:"0" }}</a> · <a href="?severity=MEDIUM">Médias {{ status.counts.MEDIUM|default:"0" }}</a> · <a href="?severity=LOW">Baixas {{ status.counts.LOW|default:"0" }}</a></p>{% endif %}
+  {% empty %}<p>Aguardando a primeira leitura do relatório do provedor.</p>{% endfor %}
+  {% if can_refresh %}<form method="post">{% csrf_token %}<button>Atualizar relatório do provedor</button></form>{% endif %}
+  <p><a href="{% url 'zenvi:dashboard' %}?asset={{ asset.pk }}&amp;status=open">{{ local_count }} achados abertos nos relatórios importados ao DefectDojo</a></p>
+</section>
+<section class="panel">
+  <h2>Alertas por origem</h2>
+  <p><a href="?state={% if show_all %}open">Mostrar abertos{% else %}all">Mostrar todos os estados{% endif %}</a></p>
+  <div class="table-wrap"><table><thead><tr><th>Alerta</th><th>Origem / scanner</th><th>Severidade</th><th>Estado</th><th>CVEs</th></tr></thead>
+  <tbody>{% for item in page %}
+    <tr><td>{% if item.url %}<a href="{{ item.url }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</td><td>{{ item.source }} · {{ item.scanner }}</td><td>{{ item.severity }}</td><td>{{ item.state }}</td><td>{% for cve in item.cves %}<a href="{% url 'zenvi:cve_lookup' %}?cve={{ cve }}">{{ cve }}</a> {% endfor %}</td></tr>
+  {% empty %}<tr><td colspan="5">Nenhum alerta disponível para este filtro.</td></tr>{% endfor %}</tbody></table></div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

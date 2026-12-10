@@ -7,7 +7,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 
-from .code_search import SECRET_PATTERNS
+from .code_search import SECRET_PATTERNS, safe_path
+from .deployment_evidence import DEPLOY_DIRS, deployment_rows, dotnet_evidence
 from .providers import IntegrationError, ResponseTooLarge
 
 TOOL_NAMES = {
@@ -24,9 +25,14 @@ DEPENDENCIES = {
     "requirements.txt": {"django": ("Python", "Django"), "flask": ("Python", "Flask")},
     "package-lock.json": {
         "next": ("JavaScript", "Next.js"), "express": ("JavaScript", "Express"), "react": ("JavaScript", "React"),
+        "vue": ("JavaScript", "Vue"), "@angular/core": ("TypeScript", "Angular"), "@nestjs/core": ("TypeScript", "NestJS"),
     },
 }
-EVIDENCE_FILES = {*VERSION_FILES, *INGRESS_FILES, *DEPENDENCIES, ".tool-versions", "go.mod", "package.json", "global.json", "Dockerfile"}
+EVIDENCE_FILES = {
+    *VERSION_FILES, *INGRESS_FILES, *DEPENDENCIES, ".tool-versions", "go.mod", "package.json", "global.json", "Dockerfile",
+    "Directory.Build.props", ".gitlab-ci.yml", "application.yaml", "application.yml", "values.yaml", "kustomization.yaml",
+    "argocd.yaml", "argocd.yml", "azure-pipelines.yml", "deployment.yaml", "deployment.yml", "service.yaml", "service.yml",
+}
 NUMERIC_VERSION = re.compile(r"^v?(\d+(?:\.\d+){0,3})$")
 VERSION_TEXT = re.compile(r"^[A-Za-z0-9^~*<>=.!|+, _-]{1,64}$")
 FROM_IMAGE = re.compile(r"(?mi)^\s*FROM\s+(?:--platform=\S+\s+)?(?:docker\.io/)?(?:library/)?(python|node|golang|ruby|php):(\d+(?:\.\d+){0,3})(?=[\s@-]|$)")
@@ -110,22 +116,32 @@ def dependency_versions(filename, content):
     return sorted(rows)
 
 
-def repository_evidence(client, project, branch, *, github=False):
+def repository_evidence(client, project, branch, *, github=False, with_deployments=False):
     if not branch:
-        return [], []
+        return ([], [], []) if with_deployments else ([], [])
     if github:
         prefix = "/repos/" + quote(project, safe="/")
         entries, _ = client.json(f"{prefix}/contents", params={"ref": branch}, missing=True, max_bytes=2 * 1024 * 1024)
     else:
         prefix = f"/api/v4/projects/{int(project)}"
         entries = list(islice(client.pages(f"{prefix}/repository/tree", ref=branch), 300))
-    files = {
-        entry["name"] for entry in entries or [] if isinstance(entry, dict)
-        and isinstance(entry.get("name"), str) and entry["name"] in EVIDENCE_FILES and entry.get("type") == ("file" if github else "blob")
-    }
-    technologies, endpoints = [], []
-    for filename in sorted(files):
-        location = quote(filename, safe="")
+    entries = entries if isinstance(entries, list) else []
+    files = {entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+             and (entry["name"] in EVIDENCE_FILES or entry["name"].endswith((".csproj", ".fsproj", ".vbproj")))
+             and entry.get("type") == ("file" if github else "blob")}
+    if with_deployments and not github:
+        directories = [entry["name"] for entry in entries if isinstance(entry, dict)
+                       and isinstance(entry.get("name"), str) and entry["name"] in DEPLOY_DIRS and entry.get("type") == "tree"]
+        app_dirs = [entry["name"] for entry in entries if isinstance(entry, dict)
+                    and isinstance(entry.get("name"), str) and entry["name"] in {"src", "apps"} and entry.get("type") == "tree"]
+        for directory in sorted(set(directories + app_dirs))[:5]:
+            for child in islice(client.pages(f"{prefix}/repository/tree", ref=branch, path=directory, recursive="true"), 120):
+                path = child.get("path") if isinstance(child, dict) else None
+                if safe_path(path) and path.startswith(f"{directory}/") and path.endswith((".yaml", ".yml", ".csproj", ".fsproj", ".vbproj", ".props")):
+                    files.add(path)
+    technologies, endpoints, deployment = [], [], []
+    for filename in sorted(files, key=lambda path: ("/" in path, path))[:36]:
+        location = quote(filename, safe="/" if github else "")
         path = f"{prefix}/contents/{location}" if github else f"{prefix}/repository/files/{location}/raw"
         try:
             raw, _ = client.request(
@@ -151,11 +167,20 @@ def repository_evidence(client, project, branch, *, github=False):
                 "language": language, "name": technology, "version": version,
                 "exact": version.count(".") >= 2, "source": filename,
             })
+        technologies.extend(dotnet_evidence(filename, content))
+        if with_deployments and filename.endswith((".yaml", ".yml")):
+            rows = deployment_rows(content, filename)
+            deployment.extend(rows)
+            for row in rows:
+                for host in row.get("hosts", []):
+                    if url := endpoint_url(f"https://{host}"):
+                        endpoints.append({"url": url, "source": filename})
         if filename in INGRESS_FILES:
             for host in INGRESS_HOST.findall(content)[:40]:
                 if url := endpoint_url(f"https://{host}"):
                     endpoints.append({"url": url, "source": filename})
-    return technologies[:75], endpoints[:100]
+    result = technologies[:75], endpoints[:100]
+    return (*result, deployment[:100]) if with_deployments else result
 
 
 def gitlab_endpoints(client, project):

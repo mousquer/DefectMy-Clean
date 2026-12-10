@@ -8,10 +8,10 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from dojo.decorators import dojo_ratelimit
 
-from .access import require_configuration
+from .access import can_open_findings, require_configuration
 from .cve_catalog import candidates, find_record
 from .dashboards import findings_for
-from .models import CveRecord
+from .models import Asset, CveRecord, RepositoryAlert
 from .providers import CVE, IntegrationError
 from .repository_views import repository_scope
 from .technology_inventory import endpoint_url
@@ -19,6 +19,10 @@ from .views import company_context, filter_query
 
 
 class EndpointForm(forms.Form):
+    application_kind = forms.ChoiceField(label="Tipo de aplicação", required=False, choices=(
+        ("", "Inferir pelas evidências"), ("frontend", "Frontend"), ("backend", "Backend"), ("fullstack", "Full stack"), ("infra", "Infraestrutura"),
+    ))
+    exposure = forms.ChoiceField(label="Exposição verificada", required=False, choices=(("", "A verificar"), *Asset.Exposure.choices))
     published_urls = forms.CharField(
         label="Endpoints confirmados", widget=forms.Textarea(attrs={"rows": 5}),
         required=False, max_length=20000, help_text="Uma URL pública por linha. O painel guarda os endereços sem parâmetros de consulta.",
@@ -72,12 +76,16 @@ def project_technology(request, asset_id):
     editable = context["configure"] and not getattr(request, "zenvi_preview", None)
     if request.method == "POST" and not editable:
         raise PermissionDenied
-    form = EndpointForm(request.POST if request.method == "POST" else None, initial={"published_urls": asset.published_urls})
+    form = EndpointForm(request.POST if request.method == "POST" else None, initial={
+        "published_urls": asset.published_urls, "application_kind": asset.application_kind, "exposure": asset.exposure,
+    })
     if request.method == "POST" and form.is_valid():
         require_configuration(request.user)
-        asset.published_urls = form.cleaned_data["published_urls"]
-        asset.save(update_fields=["published_urls"])
-        messages.success(request, "Endpoints do projeto salvos.")
+        for field in form.fields:
+            if field in request.POST:
+                setattr(asset, field, form.cleaned_data[field])
+        asset.save(update_fields=list(form.fields))
+        messages.success(request, "Classificação e endpoints do projeto salvos.")
         return redirect("zenvi:project_technology", asset_id=asset.pk)
     return render(request, "zenvi/project_technology.html", {
         **context, "asset": asset, "endpoints": project_endpoints(asset), "form": form if editable else None,
@@ -122,10 +130,13 @@ def technologies(request):
 @require_GET
 @dojo_ratelimit(key="user")
 def cve_lookup(request):
-    scope = repository_scope(request)
+    if not can_open_findings(request.user):
+        raise PermissionDenied
+    context = company_context(request)
+    scope = repository_scope(request) if context["has_inventory"] else Asset.objects.none()
     identifier = request.GET.get("cve", "").strip().upper()[:32]
     record = error = None
-    candidate_page = confirmed = []
+    candidate_page = confirmed = external = []
     if identifier:
         if not CVE.fullmatch(identifier):
             error = "Informe um identificador no formato CVE-AAAA-NNNN."
@@ -134,13 +145,18 @@ def cve_lookup(request):
                 record = find_record(identifier)
             except (IntegrationError, ValueError, KeyError, TypeError):
                 error = "A consulta à NVD está indisponível. Os achados importados continuam disponíveis."
-            confirmed = findings_for(request.user, {"cve": identifier}).filter(
-                test__engagement__product_id__in=scope.values("product_id"),
-            ).select_related("test__engagement__product__zenvi_asset").order_by("-date", "pk")
+            external = RepositoryAlert.objects.filter(asset_id__in=scope.values("pk"), present=True, cves__contains=[identifier])
+            confirmed = findings_for(request.user, {"cve": identifier}).select_related(
+                "test__engagement__product__zenvi_asset", "test__zenvi_feed", "test__test_type",
+            ).order_by("-date", "pk")
             already_found = confirmed.filter(active=True, is_mitigated=False, false_p=False, out_of_scope=False).values("test__engagement__product_id")
-            candidate_page = Paginator(candidates(scope.exclude(product_id__in=already_found), record), 25).get_page(request.GET.get("page"))
+            projects = scope.exclude(product_id__in=already_found).exclude(pk__in=external.filter(is_open=True).values("asset_id"))
+            candidate_page = Paginator(candidates(projects, record), 25).get_page(request.GET.get("page"))
+            confirmed = Paginator(confirmed, 30).get_page(request.GET.get("import_page"))
+            external = Paginator(external.select_related("asset__product").order_by("-is_open", "source", "pk"), 30).get_page(request.GET.get("provider_page"))
     return render(request, "zenvi/cve_catalog.html", {
-        **company_context(request), "identifier": identifier, "record": record, "error": error,
-        "confirmed": confirmed[:100], "page": candidate_page, "query": filter_query(request),
+        **context, "identifier": identifier, "record": record, "error": error,
+        "confirmed": confirmed, "external": external,
+        "page": candidate_page, "query": filter_query(request),
         "recent": [] if identifier else CveRecord.objects.order_by("-modified_at", "cve_id")[:30],
     })

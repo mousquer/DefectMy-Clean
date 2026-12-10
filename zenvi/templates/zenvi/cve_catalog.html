@@ -26,10 +26,25 @@
   {% if error %}<p role="status">{{ error }}</p>{% endif %}
 </section>
 <section class="panel">
-  <h2>Achados importados</h2>
+  <h2>Registros nos relatórios GitLab e GitHub</h2>
+  {% for item in external %}<p><a href="{% url 'zenvi:project_security' item.asset_id %}?state=all">{{ item.asset }}</a> · {{ item.title }} · {{ item.source }} · {{ item.severity }} · {{ item.state }}{% if item.url %} · <a href="{{ item.url }}">Abrir no provedor</a>{% endif %}</p>
+  {% empty %}<p>Nenhum registro nos relatórios de repositórios já sincronizados no seu escopo.</p>{% endfor %}
+  {% if external.has_other_pages %}<nav class="pages" aria-label="Páginas de registros dos provedores">
+    {% if external.has_previous %}<a href="?cve={{ identifier }}&amp;provider_page={{ external.previous_page_number }}">Anterior</a>{% endif %}
+    <span>Página {{ external.number }} de {{ external.paginator.num_pages }}</span>
+    {% if external.has_next %}<a href="?cve={{ identifier }}&amp;provider_page={{ external.next_page_number }}">Próxima</a>{% endif %}
+  </nav>{% endif %}
+</section>
+<section class="panel">
+  <h2>Achados importados ao DefectDojo</h2>
   {% for finding in confirmed %}
-    <p><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a> · {{ finding.test.engagement.product.zenvi_asset }} · {{ finding.severity }}{% if finding.is_mitigated %} · Mitigado{% endif %}</p>
-  {% empty %}<p>Nenhum achado importado para esta CVE nos projetos do seu escopo.</p>{% endfor %}
+    <p><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a> · {{ finding.test.engagement.product.zenvi_asset }} · {{ finding.severity }} · {% if finding.test.zenvi_feed %}{{ finding.test.zenvi_feed.get_source_display }}{% else %}{{ finding.test.test_type }}{% endif %}{% if finding.is_mitigated %} · Mitigado{% endif %}</p>
+  {% empty %}<p>Nenhum achado importado para esta CVE nos ativos do seu escopo.</p>{% endfor %}
+  {% if confirmed.has_other_pages %}<nav class="pages" aria-label="Páginas de achados importados">
+    {% if confirmed.has_previous %}<a href="?cve={{ identifier }}&amp;import_page={{ confirmed.previous_page_number }}">Anterior</a>{% endif %}
+    <span>Página {{ confirmed.number }} de {{ confirmed.paginator.num_pages }}</span>
+    {% if confirmed.has_next %}<a href="?cve={{ identifier }}&amp;import_page={{ confirmed.next_page_number }}">Próxima</a>{% endif %}
+  </nav>{% endif %}
 </section>
 <section class="panel">
   <h2>Possíveis projetos afetados</h2>

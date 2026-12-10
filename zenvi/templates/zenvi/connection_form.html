@@ -15,6 +15,16 @@
     <a href="{% url 'zenvi:alert_rules' %}">Vincular este destino a uma regra de aviso</a>
   </div>
 {% endif %}
+{% if connection.provider == 'tenable' and not request.zenvi_preview %}
+<section class="panel">
+  <h2>Teste de acesso ao Tenable Cloud</h2>
+  <form method="post" action="{% url 'zenvi:test_tenable' connection.pk %}" class="actions">
+    {% csrf_token %}
+    <button type="submit" name="product" value="network" class="secondary">Testar Redes</button>
+    <button type="submit" name="product" value="was" class="secondary">Testar WAS</button>
+  </form>
+</section>
+{% endif %}
 {% if connection and can_sync or connection and status.state %}
   <section class="panel">
     <h2>Última sincronização</h2>

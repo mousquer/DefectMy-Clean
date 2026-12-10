@@ -12,7 +12,7 @@ from dojo.models import Test_Import
 
 from .access import scoped_assets
 from .dashboards import findings_for, is_open, sca_scope
-from .models import Asset, ScanFeed, Squad
+from .models import Asset, RepositoryAlert, ScanFeed, Squad
 from .repository_tree import documentation_name, repository_tree
 from .views import company_context, filter_query
 
@@ -125,7 +125,9 @@ def inventory(request):
     sca_counts = opened.filter(sca_scope()).order_by().values("test__engagement__product_id").annotate(total=Count("pk"))
     feed = ScanFeed.objects.filter(asset_id=OuterRef("pk"), enabled=True, category=ScanFeed.Category.SCA)
     sca_imports = imports.filter(sca_scope("test__"))
+    provider_counts = RepositoryAlert.objects.filter(asset_id=OuterRef("pk"), present=True, is_open=True).order_by().values("asset_id").annotate(total=Count("pk"))
     rows = assets.annotate(
+        provider_findings=Coalesce(Subquery(provider_counts.values("total")), 0),
         last_import=Subquery(imports.values("created")[:1]),
         open_findings=Coalesce(Subquery(counts.values("total")), 0),
         sca_findings=Coalesce(Subquery(sca_counts.values("total")), 0),
@@ -156,7 +158,7 @@ def inventory(request):
     if mode != "list":
         leaves = rows.order_by("repository_path_order", "pk").values(
             "pk", "gitlab_path", "github_path", "gitlab_id", "discoverable", "connection__enabled",
-            "connection__options", "web_url", "product__name", "open_findings", "legacy_since",
+            "connection__options", "web_url", "product__name", "open_findings", "provider_findings", "legacy_since",
         )
         folders = repository_tree(leaves.iterator(chunk_size=200), hide_documentation=options.get("hide_documentation", False))
         return render(request, "zenvi/inventory.html", {**context, **view_options, "folders": folders})

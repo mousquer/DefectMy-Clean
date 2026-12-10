@@ -182,6 +182,10 @@ class Asset(models.Model):
     published_urls = models.TextField("Endpoints confirmados", blank=True)
     evidence_at = models.DateTimeField(null=True, blank=True, editable=False)
     evidence_attempted_at = models.DateTimeField(null=True, blank=True, editable=False)
+    security_checked_at = models.DateTimeField(null=True, blank=True, editable=False, db_index=True)
+    security_status = models.JSONField(default=dict, blank=True, editable=False)
+    deployment_evidence = models.JSONField(default=list, blank=True, editable=False)
+    application_kind = models.CharField(max_length=12, blank=True)
     owners = models.JSONField(default=list, blank=True, editable=False)
     codeowners = models.JSONField(default=list, blank=True, editable=False)
     commit_sha = models.CharField(max_length=100, blank=True, editable=False)
@@ -255,6 +259,26 @@ class ScanFeed(models.Model):
 
     def __str__(self):
         return f"{self.asset} / {self.name}"
+
+
+class RepositoryAlert(models.Model):
+    asset = models.ForeignKey(Asset, on_delete=models.CASCADE)
+    source = models.CharField(max_length=16)
+    external_id = models.CharField(max_length=200)
+    title = models.CharField(max_length=360)
+    state = models.CharField(max_length=30)
+    severity = models.CharField(max_length=10)
+    scanner = models.CharField(max_length=80)
+    cves = models.JSONField(default=list)
+    url = models.URLField(max_length=650, blank=True)
+    detected_at = models.DateTimeField(null=True, blank=True)
+    is_open = models.BooleanField(default=False)
+    present = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("asset", "source", "external_id"), name="zenvi_repository_alert_identity"),
+        ]
 
 
 class CveRecord(models.Model):

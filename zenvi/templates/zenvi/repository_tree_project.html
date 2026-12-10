@@ -7,6 +7,7 @@
        href="{% url 'zenvi:dashboard' %}?asset={{ item.pk }}&amp;status=open"
        aria-label="{{ item.open_findings }} vulnerabilidade{{ item.open_findings|pluralize }} aberta{{ item.open_findings|pluralize }} em {{ item.name }}">{{ item.open_findings }}</a>
     <a href="{% url 'zenvi:project_technology' item.pk %}">Tecnologias e endpoints</a>
+    <a href="{% url 'zenvi:project_security' item.pk %}">Relatório do provedor{% if item.provider_findings %} · {{ item.provider_findings }}{% endif %}</a>
     {% if item.gitlab %}
       <a href="{% url 'zenvi:code_search' %}?asset={{ item.pk }}" aria-label="Buscar no código em {{ item.name }}">Buscar no código</a>
       {% if item.ci %}<a href="{% url 'zenvi:repository_ci' item.pk %}">Evidências do CI</a>{% endif %}

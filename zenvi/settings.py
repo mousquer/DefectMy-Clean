@@ -58,5 +58,6 @@ CELERY_BEAT_SCHEDULE = {  # noqa: F405
     **CELERY_BEAT_SCHEDULE,  # noqa: F405
     "zenvi-sla-alerts": {"task": "zenvi.tasks.send_sla_alerts", "schedule": 600.0, "options": {"expires": 590}},
     "zenvi-cve-catalog": {"task": "zenvi.tasks.refresh_cves", "schedule": 21600.0, "options": {"expires": 21000}},
+    "zenvi-repository-security": {"task": "zenvi.tasks.refresh_repository_security", "schedule": 300.0, "options": {"expires": 295}},
     "zenvi-repository-inventory": {"task": "zenvi.tasks.refresh_repository_evidence", "schedule": 300.0, "options": {"expires": 295}},
 }
