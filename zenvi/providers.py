@@ -24,8 +24,9 @@ class IntegrationError(Exception):
 
 
 class HttpIntegrationError(IntegrationError):
-    def __init__(self, status):
+    def __init__(self, status, retry_after=None):
         self.status = status
+        self.retry_after = retry_after
         super().__init__(f"Provedor respondeu HTTP {status}.")
 
 
@@ -194,7 +195,7 @@ class Client:
                             raise IntegrationError("Origem do redirecionamento de artefato fora da lista autorizada.")
                         continue
                     if not 200 <= response.status_code < 300:
-                        raise HttpIntegrationError(response.status_code)
+                        raise HttpIntegrationError(response.status_code, response.headers.get("Retry-After"))
                     content = bytearray()
                     for chunk in response.iter_content(chunk_size=65536):
                         content.extend(chunk)

@@ -235,6 +235,10 @@ A comparação exige relatórios completos do mesmo scanner em commits consecuti
 
 ### Sincronização
 
+O botão **Sincronizar agora** do GitLab grava o progresso no banco. A descoberta percorre páginas e subgrupos em pequenos lotes e publica os repositórios à medida que os encontra. A etapa seguinte atualiza metadados e importa artefatos existentes do CI. A execução guarda o ponto de retomada e aguarda em caso de limite de API. Abra **Conexões → GitLab → Ver detalhes da sincronização** para ver a etapa, as contagens e as primeiras pendências. Uma descoberta incompleta mantém os projetos que já estavam no inventário.
+
+Em **Repositórios**, o total de projetos e grupos segue seu escopo e os filtros aplicados. Em inventários grandes, selecione um grupo ou subgrupo para carregar seus projetos em páginas de 50. Os contadores de cada grupo incluem seus subgrupos.
+
 Na página da conexão, use **Sincronizar agora** para executar pelo site. O comando de terminal continua disponível para agendamento. Substitua `admin` pelo usuário Super Admin definido na VPS. O argumento `--connection` permite escolher uma conexão. Para atualização periódica, agende este comando no cron ou no systemd da VPS.
 
 ```bash

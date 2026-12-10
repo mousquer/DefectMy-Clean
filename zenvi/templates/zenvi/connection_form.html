@@ -29,6 +29,7 @@
   <section class="panel">
     <h2>Última sincronização</h2>
     {% include "zenvi/sync_controls.html" %}
+    {% if connection.provider == "gitlab" %}<p><a href="{% url 'zenvi:connection_sync_details' connection.pk %}">Ver detalhes da sincronização</a></p>{% endif %}
   </section>
 {% endif %}
 <section class="panel" aria-labelledby="settings-title">

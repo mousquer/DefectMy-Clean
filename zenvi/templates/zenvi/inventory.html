@@ -34,6 +34,7 @@
   .repository-table.is-resizing { cursor: col-resize; user-select: none; }
 </style>
 <h1>Repositórios</h1>
+<p><strong>{{ repository_total }} projeto{{ repository_total|pluralize }}</strong> em <strong>{{ namespace_total }} grupo{{ namespace_total|pluralize }}</strong> no escopo dos filtros atuais.</p>
 <nav class="actions" aria-label="Visualização de repositórios">
   <a class="button secondary" href="{{ tree_url }}"{% if mode == "tree" %} aria-current="page"{% endif %}>Grupos</a>
   <a class="button secondary" href="{{ list_url }}"{% if mode == "list" %} aria-current="page"{% endif %}>Lista</a>
@@ -59,9 +60,20 @@
 {% if mode != "list" %}
 <section class="panel" aria-label="{% if mode == 'legacy' %}Projetos descontinuados{% else %}Projetos por grupo{% endif %}">
   {% if mode == "legacy" %}<p class="muted">A data indica quando a sincronização observou o projeto no grupo de descontinuados.</p>{% endif %}
-  {% for folder in folders %}{% include "zenvi/repository_tree_node.html" %}{% empty %}
-    <p class="muted">Nenhum repositório disponível para estes filtros.</p>
-  {% endfor %}
+  {% if group_page %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Grupo ou subgrupo</th><th>Conexão</th><th>Projetos incluindo subgrupos</th></tr></thead>
+      <tbody>{% for group in group_page %}
+        <tr><td><a href="{{ group.url }}">{{ group.path }}</a></td><td>{{ group.connection|default:"—" }}</td><td>{{ group.count }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% include "zenvi/pagination.html" with page=group_page %}
+  {% else %}
+    {% for folder in folders %}{% include "zenvi/repository_tree_node.html" %}{% empty %}
+      <p class="muted">Nenhum repositório disponível para estes filtros.</p>
+    {% endfor %}
+    {% include "zenvi/pagination.html" %}
+  {% endif %}
 </section>
 {% else %}
 <section class="panel">

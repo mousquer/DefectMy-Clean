@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
 from .models import Asset, Reference, ScanFeed, Squad
-from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
+from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, HttpIntegrationError, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
 from .sync_control import check_cancellation
 from .tenable_inventory import import_network
 
@@ -212,73 +212,86 @@ def sync_gitlab(connection, user):
 
     for project, asset, squad_id in discovered:
         check_cancellation()
-        identifier, path = asset.gitlab_id, asset.gitlab_path
-        try:
-            metadata = client.project_metadata(project)
-            asset = update_repository(connection, identifier, metadata, squad_id=squad_id)
-        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
-            yield f"Projeto {path}: metadados incompletos. {safe_message(exc)}"
-        if asset.inventory_excluded or asset.legacy_since:
-            continue
-        try:
-            asset_feeds = ScanFeed.objects.filter(asset=asset, source=ScanFeed.Source.GITLAB)
-            existing = {feed.name: feed for feed in asset_feeds}
-            feeds = []
-            for feed in existing.values():
-                if not feed.enabled:
-                    continue
-                if feed.managed_by_connection:
-                    template = templates.get(feed.name)
-                    if not template:
-                        continue
-                    if (feed.external_id, feed.artifact_path) != (template["job"], template["path"]):
-                        feed.external_id = template["job"]
-                        feed.artifact_path = template["path"]
-                        feed.last_job_id = None
-                        feed.save(update_fields=["external_id", "artifact_path", "last_job_id"])
-                feeds.append(feed)
-            wanted = {feed.external_id for feed in feeds}
-            wanted.update(template["job"] for name, template in templates.items() if name not in existing)
-            if not wanted or not asset.default_branch:
-                continue
-            jobs = client.latest_jobs(asset, wanted)
-        except (IntegrationError, ValueError, KeyError, TypeError) as exc:
-            Asset.objects.filter(connection=connection, gitlab_id=identifier).exclude(
-                gitlab_path=path,
-            ).update(discoverable=False)
-            yield f"Projeto {path}: {safe_message(exc)}"
-            continue
-        for name, template in templates.items():
-            if template["job"] not in jobs or name in existing:
-                continue
-            feed, created = ScanFeed.objects.get_or_create(
-                asset=asset, name=name,
-                defaults={
-                    "connection": connection, "managed_by_connection": True,
-                    "source": ScanFeed.Source.GITLAB, "category": template["category"],
-                    "scan_type": template["parser"], "external_id": template["job"],
-                    "artifact_path": template["path"],
-                },
-            )
-            if created:
-                feeds.append(feed)
-        for feed in feeds:
-            try:
-                job = jobs.get(feed.external_id)
-                if not job:
-                    raise IntegrationError("Job ausente nas últimas pipelines concluídas consultadas.")
-                if feed.last_job_id and job["id"] <= feed.last_job_id:
-                    continue
-                report = client.artifact(asset, job["id"], feed.artifact_path)
-                import_report(
-                    feed.pk, user, PurePosixPath(feed.artifact_path).name, report,
-                    job_id=job["id"], commit=job.get("commit", {}).get("id"), branch=asset.default_branch,
-                    scan_date=parse_datetime(job.get("finished_at") or ""),
-                )
-            except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
-                yield f"Fonte {feed.pk}: {safe_message(exc)}"
+        yield from sync_gitlab_project(client, connection, project, asset, squad_id, templates, user)
+
     active_ids = {asset.gitlab_id for _, asset, _ in discovered}
     yield from sync_references(connection, client, discovered_project_ids=active_ids)
+
+
+def propagate_gitlab_error(exc, enabled):
+    if enabled and isinstance(exc, HttpIntegrationError) and exc.status in {401, 429, 502, 503, 504}:
+        raise exc
+
+
+def sync_gitlab_project(client, connection, project, asset, squad_id, templates, user, *, retry_http=False):
+    identifier, path = asset.gitlab_id, asset.gitlab_path
+    try:
+        metadata = client.project_metadata(project)
+        asset = update_repository(connection, identifier, metadata, squad_id=squad_id)
+    except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+        propagate_gitlab_error(exc, retry_http)
+        yield f"Projeto {path}: metadados incompletos. {safe_message(exc)}"
+    if asset.inventory_excluded or asset.legacy_since:
+        return
+    try:
+        asset_feeds = ScanFeed.objects.filter(asset=asset, source=ScanFeed.Source.GITLAB)
+        existing = {feed.name: feed for feed in asset_feeds}
+        feeds = []
+        for feed in existing.values():
+            if not feed.enabled:
+                continue
+            if feed.managed_by_connection:
+                template = templates.get(feed.name)
+                if not template:
+                    continue
+                if (feed.external_id, feed.artifact_path) != (template["job"], template["path"]):
+                    feed.external_id = template["job"]
+                    feed.artifact_path = template["path"]
+                    feed.last_job_id = None
+                    feed.save(update_fields=["external_id", "artifact_path", "last_job_id"])
+            feeds.append(feed)
+        wanted = {feed.external_id for feed in feeds}
+        wanted.update(template["job"] for name, template in templates.items() if name not in existing)
+        if not wanted or not asset.default_branch:
+            return
+        jobs = client.latest_jobs(asset, wanted)
+    except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+        propagate_gitlab_error(exc, retry_http)
+        Asset.objects.filter(connection=connection, gitlab_id=identifier).exclude(
+            gitlab_path=path,
+        ).update(discoverable=False)
+        yield f"Projeto {path}: {safe_message(exc)}"
+        return
+    for name, template in templates.items():
+        if template["job"] not in jobs or name in existing:
+            continue
+        feed, created = ScanFeed.objects.get_or_create(
+            asset=asset, name=name,
+            defaults={
+                "connection": connection, "managed_by_connection": True,
+                "source": ScanFeed.Source.GITLAB, "category": template["category"],
+                "scan_type": template["parser"], "external_id": template["job"],
+                "artifact_path": template["path"],
+            },
+        )
+        if created:
+            feeds.append(feed)
+    for feed in feeds:
+        try:
+            job = jobs.get(feed.external_id)
+            if not job:
+                raise IntegrationError("Job ausente nas últimas pipelines concluídas consultadas.")
+            if feed.last_job_id and job["id"] <= feed.last_job_id:
+                continue
+            report = client.artifact(asset, job["id"], feed.artifact_path)
+            import_report(
+                feed.pk, user, PurePosixPath(feed.artifact_path).name, report,
+                job_id=job["id"], commit=job.get("commit", {}).get("id"), branch=asset.default_branch,
+                scan_date=parse_datetime(job.get("finished_at") or ""),
+            )
+        except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
+            propagate_gitlab_error(exc, retry_http)
+            yield f"Fonte {feed.pk}: {safe_message(exc)}"
 
 
 def sync_github(connection):
@@ -406,13 +419,15 @@ def sync_tenable(connection, user):
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
 
 
-def sync_references(connection, client=None, *, discovered_project_ids=None):
+def sync_references(connection, client=None, *, discovered_project_ids=None, asset_scope=None, retry_http=False):
     clients = {"gitlab": GitLab, "vanta": Vanta, "movidesk": Movidesk}
     client = client or clients[connection.provider](connection)
     expected_kind = {
         "gitlab": Reference.Kind.GITLAB, "vanta": Reference.Kind.VANTA, "movidesk": Reference.Kind.MOVIDESK,
     }[connection.provider]
     references = Reference.objects.filter(connection=connection, kind=expected_kind).exclude(external_id="")
+    if asset_scope is not None:
+        references = references.filter(Q(asset=asset_scope) | Q(finding__test__engagement__product_id=asset_scope.product_id))
     references = references.select_related("asset", "finding__test__engagement")
     for reference in references:
         check_cancellation()
@@ -440,6 +455,7 @@ def sync_references(connection, client=None, *, discovered_project_ids=None):
             reference.checked_at = timezone.now()
             reference.save(update_fields=["title", "url", "status", "checked_at"])
         except (IntegrationError, ValueError, KeyError, TypeError) as exc:
+            propagate_gitlab_error(exc, retry_http)
             yield f"Vínculo {reference.pk}: {safe_message(exc)}"
 
 def normalize_openasm(row):

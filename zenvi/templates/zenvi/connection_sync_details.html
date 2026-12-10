@@ -1,0 +1,22 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Detalhes da sincronização · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:connection_edit' connection.pk %}">← {{ connection.name }}</a></p>
+<h1>Detalhes da sincronização</h1>
+<section class="panel">
+  {% include "zenvi/sync_controls.html" %}
+  {% if started %}<p>Iniciada em {{ started|date:"d/m/Y H:i:s" }}{% if finished %} · Encerrada em {{ finished|date:"d/m/Y H:i:s" }}{% endif %}</p>{% endif %}
+  {% if connection.sync_state_at %}<p>Última atualização {{ connection.sync_state_at|date:"d/m/Y H:i:s" }}</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>Pendências registradas</h2>
+  {% if issues %}
+    <ol>{% for item in issues %}<li class="wrap">{{ item }}</li>{% endfor %}</ol>
+    {% if status.progress.issue_count > issues|length %}<p>São exibidas as primeiras {{ issues|length }} de {{ status.progress.issue_count }} pendências.</p>{% endif %}
+  {% elif status.active %}<p>Nenhuma pendência registrada até agora.</p>
+  {% else %}<p>Nenhuma pendência detalhada registrada.</p>{% endif %}
+  {% if inventory_issues %}<p>A descoberta ficou incompleta. Os projetos que o GitLab não retornou continuam no inventário anterior.</p>{% endif %}
+  {% if status.active %}<p><a href="{% url 'zenvi:connection_sync_details' connection.pk %}">Atualizar lista de pendências</a></p>{% endif %}
+</section>
+{% include "zenvi/sync_poll.html" %}
+{% endblock %}

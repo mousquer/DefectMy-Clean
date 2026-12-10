@@ -101,6 +101,7 @@ class Connection(models.Model):
         CANCELLED = "cancelled", "Cancelada"
         SUCCESS = "success", "Concluída"
         FAILED = "failed", "Falhou"
+        PARTIAL = "partial", "Concluída com pendências"
 
     name = models.SlugField("Nome", max_length=80, unique=True)
     provider = models.CharField("Provedor", max_length=12, choices=Provider.choices)
@@ -115,6 +116,7 @@ class Connection(models.Model):
     sync_token = models.UUIDField(null=True, blank=True, editable=False)
     last_success = models.DateTimeField(null=True, blank=True, editable=False)
     last_error = models.CharField(max_length=240, blank=True, editable=False)
+    sync_progress = models.JSONField(default=dict, blank=True, editable=False)
 
     class Meta:
         verbose_name = "conexão"
@@ -195,6 +197,8 @@ class Asset(models.Model):
     mr_url = models.URLField(max_length=750, blank=True, editable=False)
     mr_at = models.DateTimeField("Última atividade de MR/PR", null=True, blank=True, editable=False)
     synced_at = models.DateTimeField(null=True, blank=True, editable=False)
+    gitlab_seen_token = models.UUIDField(null=True, blank=True, editable=False)
+    gitlab_detail_token = models.UUIDField(null=True, blank=True, editable=False)
     discoverable = models.BooleanField(default=True, editable=False)
     inventory_excluded = models.BooleanField("Excluído do inventário", default=False, editable=False)
     legacy_since = models.DateTimeField("Descontinuação observada em", null=True, blank=True, editable=False)

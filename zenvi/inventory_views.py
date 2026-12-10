@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 
 from django import forms
 from django.core.exceptions import PermissionDenied
@@ -12,7 +13,8 @@ from dojo.models import Test_Import
 
 from .access import scoped_assets
 from .dashboards import findings_for, is_open, sca_scope
-from .models import Asset, RepositoryAlert, ScanFeed, Squad
+from .models import Asset, Connection, RepositoryAlert, ScanFeed, Squad
+from .providers import GROUP_PATH
 from .repository_tree import documentation_name, repository_tree
 from .views import company_context, filter_query
 
@@ -39,6 +41,8 @@ class FirstLanguage(Func):
 
 
 class RepositoryFilters(forms.Form):
+    group = forms.CharField(label="Grupo ou subgrupo", max_length=512, required=False)
+    connection = forms.ModelChoiceField(label="Conexão", queryset=Connection.objects.none(), empty_label="Todas", required=False)
     q = forms.CharField(label="Caminho do repositório", max_length=200, required=False)
     squad = forms.ModelChoiceField(label="Squad", queryset=Squad.objects.none(), empty_label="Todos", required=False)
     environment = forms.ChoiceField(label="Ambiente", required=False)
@@ -54,6 +58,7 @@ class RepositoryFilters(forms.Form):
         if legacy:
             self.fields.pop("findings")
         self.fields["squad"].queryset = Squad.objects.filter(pk__in=assets.values("squad_id")).order_by("name")
+        self.fields["connection"].queryset = Connection.objects.filter(pk__in=assets.values("connection_id")).order_by("name")
         environments = {}
         languages = set()
         for envs, keys in assets.values_list("environments", "languages").iterator(chunk_size=200):
@@ -66,6 +71,43 @@ class RepositoryFilters(forms.Form):
             ("", "Todos"), *((key, environments[key]) for key in sorted(environments)),
         ]
         self.fields["language"].choices = [("", "Todas"), *((key, key) for key in sorted(languages, key=str.casefold))]
+
+
+    def clean_group(self):
+        path = self.cleaned_data["group"].strip("/")
+        if path and path != "~" and not GROUP_PATH.fullmatch(path):
+            raise forms.ValidationError("Informe o caminho do grupo ou subgrupo.")
+        return path
+
+
+def namespace_counts(rows, request, mode):
+    counts = Counter()
+    ungrouped = total = 0
+    selected = request.GET.get("group", "").strip("/").casefold()
+    for connection, name, gitlab, github in rows.values_list(
+        "connection_id", "connection__name", "gitlab_path", "github_path",
+    ).iterator(chunk_size=500):
+        total += 1
+        parent, _, _ = (gitlab or github).rpartition("/")
+        if not parent:
+            ungrouped += 1
+        while parent and (not selected or parent.casefold() == selected or parent.casefold().startswith(f"{selected}/")):
+            counts[connection, name, parent] += 1
+            parent, _, _ = parent.rpartition("/")
+    base = request.GET.copy()
+    base.pop("page", None)
+    base["view"] = mode
+    groups = []
+    for (connection, name, path), count in sorted(counts.items(), key=lambda item: (item[0][2].casefold(), str(item[0][1]))):
+        link = base.copy()
+        link["group"] = path
+        if connection:
+            link["connection"] = connection
+        groups.append({"path": path, "connection": name, "count": count, "url": "?" + link.urlencode()})
+    if ungrouped:
+        base["group"] = "~"
+        groups.append({"path": "Sem grupo", "connection": "", "count": ungrouped, "url": "?" + base.urlencode()})
+    return total, len(counts), groups
 
 
 def sorting(request, key, direction):
@@ -105,6 +147,13 @@ def inventory(request):
     form = RepositoryFilters(request.GET, assets=assets, legacy=mode == "legacy")
     if form.is_valid():
         options = form.cleaned_data
+        if options["connection"]:
+            assets = assets.filter(connection=options["connection"])
+        if options["group"] == "~":
+            assets = assets.exclude(Q(gitlab_path__contains="/") | Q(github_path__contains="/"))
+        elif options["group"]:
+            prefix = f"{options['group']}/"
+            assets = assets.filter(Q(gitlab_path__istartswith=prefix) | Q(github_path__istartswith=prefix))
         if options["q"]:
             term = options["q"]
             assets = assets.filter(Q(gitlab_path__icontains=term) | Q(github_path__icontains=term))
@@ -142,6 +191,11 @@ def inventory(request):
         rows = rows.filter(open_findings__gt=0)
     elif options.get("findings") == "zero":
         rows = rows.filter(open_findings=0)
+    if options.get("hide_documentation"):
+        hidden = [pk for pk, path, github, product in rows.values_list("pk", "gitlab_path", "github_path", "product__name")
+                  if documentation_name((path or github or product).rsplit("/", 1)[-1])]
+        rows = rows.exclude(pk__in=hidden)
+    total, group_total, groups = namespace_counts(rows, request, mode)
     key = request.GET.get("order", "repository")
     if key not in SORTS:
         key = "repository"
@@ -154,19 +208,20 @@ def inventory(request):
     view_options = {
         "form": form, "mode": mode, "tree_url": view_link(request, "tree"), "list_url": view_link(request, "list"),
         "legacy_url": view_link(request, "legacy"), "order": key, "direction": direction,
+        "repository_total": total, "namespace_total": group_total, "query": filter_query(request),
     }
     if mode != "list":
+        if total > 120 and not options.get("group"):
+            return render(request, "zenvi/inventory.html", {
+                **context, **view_options, "group_page": Paginator(groups, 30).get_page(request.GET.get("page")),
+            })
         leaves = rows.order_by("repository_path_order", "pk").values(
             "pk", "gitlab_path", "github_path", "gitlab_id", "discoverable", "connection__enabled",
             "connection__options", "web_url", "product__name", "open_findings", "provider_findings", "legacy_since",
         )
-        folders = repository_tree(leaves.iterator(chunk_size=200), hide_documentation=options.get("hide_documentation", False))
-        return render(request, "zenvi/inventory.html", {**context, **view_options, "folders": folders})
-
-    if options.get("hide_documentation"):
-        hidden = [pk for pk, path, github, product in rows.values_list("pk", "gitlab_path", "github_path", "product__name")
-                  if documentation_name((path or github or product).rsplit("/", 1)[-1])]
-        rows = rows.exclude(pk__in=hidden)
+        tree_page = Paginator(leaves, 50).get_page(request.GET.get("page")) if options.get("group") else None
+        folders = repository_tree(tree_page.object_list if tree_page is not None else leaves.iterator(chunk_size=200))
+        return render(request, "zenvi/inventory.html", {**context, **view_options, "folders": folders, "page": tree_page})
     page = Paginator(rows.order_by(sort, "repository_path_order", "pk"), 30).get_page(request.GET.get("page"))
     for asset in page:
         asset.display_languages = sorted(asset.languages, key=str.casefold) if isinstance(asset.languages, dict) else []

@@ -3,6 +3,10 @@
     <strong data-sync-label role="status">{{ status.label }}</strong>
     <span class="muted" data-sync-date title="Última sincronização concluída">{{ status.last_success }}</span>
     <progress aria-label="Sincronização em andamento" class="sync-progress" data-sync-progress{% if not status.active %} hidden{% endif %}></progress>
+    <span data-sync-phase{% if not status.progress.phase %} hidden{% endif %}>{{ status.progress.phase }}</span>
+    <span class="muted wrap" data-sync-step{% if not status.progress.step %} hidden{% endif %}>{{ status.progress.step }}</span>
+    <span class="muted" data-sync-counts{% if not status.progress.phase %} hidden{% endif %}>{{ status.progress.discovered }} descobertos · {{ status.progress.processed }}/{{ status.progress.total }} processados · {{ status.progress.issue_count }} pendências</span>
+    <span class="muted wrap" role="status" data-sync-notice{% if not status.progress.notice %} hidden{% endif %}>{{ status.progress.notice }}</span>
     <span data-sync-error class="critical sync-error"{% if not status.error %} hidden{% endif %}>{{ status.error }}</span>
   </div>
   {% if not request.zenvi_preview %}

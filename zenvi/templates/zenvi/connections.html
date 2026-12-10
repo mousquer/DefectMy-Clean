@@ -19,6 +19,7 @@
             {% else %}
               <span class="muted">—</span>
             {% endif %}
+            {% if row.connection.provider == 'gitlab' %}<p><a href="{% url 'zenvi:connection_sync_details' row.connection.pk %}">Ver detalhes</a></p>{% endif %}
           </td>
         </tr>
         {% empty %}<tr><td colspan="4">Nenhuma conexão cadastrada.</td></tr>{% endfor %}

@@ -44,7 +44,27 @@
         const label = row.querySelector("[data-sync-label]");
         if (label.textContent !== item.label) label.textContent = item.label;
         row.querySelector("[data-sync-date]").textContent = item.last_success;
-        row.querySelector("[data-sync-progress]").hidden = !item.active;
+        const progress = row.querySelector("[data-sync-progress]");
+        progress.hidden = !item.active;
+        const detail = item.progress;
+        if (detail?.total) {
+          progress.max = detail.total;
+          progress.value = Math.min(detail.processed, detail.total);
+        } else {
+          progress.removeAttribute("value");
+        }
+        const detailLabels = {
+          phase: detail?.phase,
+          step: detail?.step,
+          counts: detail?.phase ? detail.discovered + " descobertos · " + detail.processed + "/" + detail.total +
+            " processados · " + detail.issue_count + " pendências" : "",
+          notice: detail?.notice
+        };
+        for (const [key, value] of Object.entries(detailLabels)) {
+          const element = row.querySelector("[data-sync-" + key + "]");
+          element.textContent = value || "";
+          element.hidden = !value;
+        }
         const error = row.querySelector("[data-sync-error]");
         error.textContent = item.error;
         error.hidden = !item.error;

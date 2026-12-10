@@ -6,9 +6,10 @@ from django.db.models import Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from kombu.exceptions import OperationalError
 
 from .access import require_configuration
@@ -93,9 +94,24 @@ def connection_status(request):
         raise PermissionDenied
     now = timezone.now()
     rows = Connection.objects.filter(provider__in=SYNC_PROVIDERS).only(
-        "pk", "sync_state", "sync_state_at", "sync_token", "last_success", "last_error",
+        "pk", "sync_state", "sync_state_at", "sync_token", "last_success", "last_error", "sync_progress",
     )
     return JsonResponse({"connections": {row.pk: sync_status(row, now) for row in rows}})
+
+
+@never_cache
+@require_GET
+def connection_sync_details(request, connection_id):
+    require_configuration(request.user)
+    connection = get_object_or_404(connections_queryset(), pk=connection_id, provider=Connection.Provider.GITLAB)
+    progress = connection.sync_progress
+    return render(request, "zenvi/connection_sync_details.html", {
+        **company_context(request), "connection": connection, "can_sync": connection.enabled,
+        "status": sync_status(connection, timezone.now()), "issues": progress.get("issues", []),
+        "started": parse_datetime(progress["started"]) if progress.get("started") else None,
+        "finished": parse_datetime(progress["finished"]) if progress.get("finished") else None,
+        "inventory_issues": progress.get("inventory_issues", 0),
+    })
 
 
 @never_cache

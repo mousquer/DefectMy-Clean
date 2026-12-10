@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -5,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection as database, transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from .models import Connection
 from .providers import IntegrationError, validate_connection_options
@@ -29,15 +31,20 @@ def recent_sync(now):
     return (
         Q(sync_state=State.QUEUED, sync_state_at__gt=now - QUEUE_TIMEOUT)
         | Q(sync_state__in=(State.RUNNING, State.STOPPING), sync_state_at__gt=now - RUN_TIMEOUT)
+        | Q(sync_state=State.RUNNING, sync_progress__defer_until__gt=now.isoformat())
     )
 
 
 def sync_status(connection, now):
+    from .gitlab_batches import progress_summary
+
     state = connection.sync_state
     error = connection.last_error
     if state in ACTIVE_STATES:
         timeout = QUEUE_TIMEOUT if state == State.QUEUED else RUN_TIMEOUT
-        if connection.sync_state_at and connection.sync_state_at > now - timeout:
+        defer_value = connection.sync_progress.get("defer_until")
+        deferred = parse_datetime(defer_value) if defer_value and state == State.RUNNING else None
+        if (deferred and deferred > now) or (connection.sync_state_at and connection.sync_state_at > now - timeout):
             error = ""
         else:
             state = State.FAILED
@@ -55,12 +62,14 @@ def sync_status(connection, now):
         "active": state in ACTIVE_STATES,
         "stop_token": str(connection.sync_token) if state in CANCELLABLE_STATES and connection.sync_token else "",
         "error": error,
+        "progress": progress_summary(connection.sync_progress),
         "last_success": timezone.localtime(connection.last_success).strftime("%d/%m/%Y %H:%M")
         if connection.last_success else "Sem conclusão registrada",
     }
 
 
 def enqueue_sync(actor_id, ids):
+    from .gitlab_batches import new_batch_progress
     from .tasks import synchronize_connections
 
     now = timezone.now()
@@ -69,10 +78,13 @@ def enqueue_sync(actor_id, ids):
         pending = Connection.objects.filter(
             enabled=True, provider__in=SYNC_PROVIDERS, pk__in=ids,
         ).exclude(recent_sync(now)).select_for_update().order_by("pk")
-        selected = list(pending.values_list("pk", flat=True))
-        Connection.objects.filter(pk__in=selected).update(
-            sync_state=State.QUEUED, sync_state_at=now, sync_token=token,
-        )
+        rows = list(pending)
+        selected = [row.pk for row in rows]
+        for row in rows:
+            progress = new_batch_progress(row, actor_id) if row.provider == Connection.Provider.GITLAB else {}
+            Connection.objects.filter(pk=row.pk).update(
+                sync_state=State.QUEUED, sync_state_at=now, sync_token=token, sync_progress=progress, last_error="",
+            )
     if selected:
         try:
             synchronize_connections.apply_async(
@@ -110,7 +122,8 @@ def fail_job(token, message, *, queued_only=False):
     )
 
 
-def run_sync(user, *, name=None, ids=None, job_token=None):
+@contextmanager
+def sync_execution_lock():
     if database.vendor != "postgresql":
         raise IntegrationError("A sincronização requer PostgreSQL.")
     with database.cursor() as cursor:
@@ -118,9 +131,14 @@ def run_sync(user, *, name=None, ids=None, job_token=None):
         if not cursor.fetchone()[0]:
             raise SyncBusy("Já existe uma sincronização em execução.")
         try:
-            return sync_selected(user, name=name, ids=ids, job_token=job_token)
+            yield
         finally:
             cursor.execute("SELECT pg_advisory_unlock(%s)", [SYNC_LOCK])
+
+
+def run_sync(user, *, name=None, ids=None, job_token=None):
+    with sync_execution_lock():
+        return sync_selected(user, name=name, ids=ids, job_token=job_token)
 
 
 def sync_selected(user, *, name, ids, job_token=None):
