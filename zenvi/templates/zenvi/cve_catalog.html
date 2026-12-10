@@ -1,0 +1,45 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Catálogo de CVEs · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Catálogo de CVEs</h1>
+<section class="panel">
+  <form method="get" class="actions">
+    <div><label for="cve-id">Identificador da CVE</label><input id="cve-id" name="cve" value="{{ identifier }}" maxlength="32" placeholder="CVE-AAAA-NNNN"></div>
+    <button>Consultar</button>
+  </form>
+</section>
+{% if not identifier %}
+<section class="panel">
+  <h2>Atualizadas recentemente na NVD</h2>
+  <div class="table-wrap"><table><thead><tr><th>CVE</th><th>Atualizada em</th><th>Descrição</th></tr></thead>
+    <tbody>{% for item in recent %}
+      <tr><td><a href="?cve={{ item.cve_id }}">{{ item.cve_id }}</a></td><td>{{ item.modified_at|date:"d/m/Y H:i" }}</td><td>{{ item.description|truncatewords:28 }}</td></tr>
+    {% empty %}<tr><td colspan="3">O catálogo será preenchido na primeira atualização automática. Já é possível consultar pelo identificador.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% else %}
+<section class="panel">
+  <h2>{{ identifier }}</h2>
+  {% if record %}<p>{{ record.description }}</p><p>{{ record.status }} · Atualizada na NVD em {{ record.modified_at|date:"d/m/Y H:i" }}</p>
+  <p><a href="https://nvd.nist.gov/vuln/detail/{{ record.cve_id }}">Abrir na NVD</a></p>
+  {% elif not error %}<p>Sem registro no catálogo da NVD.</p>{% endif %}
+  {% if error %}<p role="status">{{ error }}</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>Achados importados</h2>
+  {% for finding in confirmed %}
+    <p><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a> · {{ finding.test.engagement.product.zenvi_asset }} · {{ finding.severity }}{% if finding.is_mitigated %} · Mitigado{% endif %}</p>
+  {% empty %}<p>Nenhum achado importado para esta CVE nos projetos do seu escopo.</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Possíveis projetos afetados</h2>
+  <p class="muted">O cruzamento usa as tecnologias identificadas e as faixas publicadas pela NVD. Confirme a versão em execução e as condições de aplicabilidade.</p>
+  {% for asset, evidence, in_range in page %}
+    <p><a href="{% url 'zenvi:project_technology' asset.pk %}">{{ asset }}</a> · {{ evidence.name }} {{ evidence.version }} · <code>{{ evidence.source }}</code>
+      · {% if in_range %}Versão declarada na faixa{% else %}Tecnologia compatível, versão a verificar{% endif %}{% if asset.evidence_commit != asset.commit_sha %} · Commit anterior{% endif %}
+    </p>
+  {% empty %}<p>Nenhuma correspondência com as evidências de tecnologia disponíveis.</p>{% endfor %}
+  {% if page %}{% include "zenvi/pagination.html" %}{% endif %}
+</section>
+{% endif %}
+{% endblock %}

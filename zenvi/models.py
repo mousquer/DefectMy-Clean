@@ -176,6 +176,12 @@ class Asset(models.Model):
     web_url = models.URLField(max_length=650, blank=True, validators=[https_only])
     default_branch = models.CharField(max_length=255, blank=True)
     languages = models.JSONField(default=dict, blank=True, editable=False)
+    technology_evidence = models.JSONField(default=list, blank=True, editable=False)
+    evidence_commit = models.CharField(max_length=100, blank=True, editable=False)
+    deployment_urls = models.JSONField(default=list, blank=True, editable=False)
+    published_urls = models.TextField("Endpoints confirmados", blank=True)
+    evidence_at = models.DateTimeField(null=True, blank=True, editable=False)
+    evidence_attempted_at = models.DateTimeField(null=True, blank=True, editable=False)
     owners = models.JSONField(default=list, blank=True, editable=False)
     codeowners = models.JSONField(default=list, blank=True, editable=False)
     commit_sha = models.CharField(max_length=100, blank=True, editable=False)
@@ -240,12 +246,24 @@ class ScanFeed(models.Model):
     managed_by_connection = models.BooleanField(default=False, editable=False)
     last_digest = models.CharField(max_length=64, blank=True, editable=False)
     last_job_id = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
+    excluded_hosts = models.TextField(blank=True, max_length=30000)
+    tenable_hosts = models.JSONField(default=list, blank=True, editable=False)
+    tenable_snapshot_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("asset", "name"), name="zenvi_asset_feed")]
 
     def __str__(self):
         return f"{self.asset} / {self.name}"
+
+
+class CveRecord(models.Model):
+    cve_id = models.CharField(primary_key=True, max_length=32)
+    description = models.TextField(blank=True)
+    status = models.CharField(max_length=80, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    modified_at = models.DateTimeField(db_index=True)
+    rules = models.JSONField(default=list, blank=True)
 
 
 class Reference(models.Model):

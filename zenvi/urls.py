@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import calendar_views, connection_views, gitlab_evidence_views, host_views, inventory_manage_views, inventory_views, manual_alert_views, repository_views, squad_views, view_as, views
+from . import calendar_views, catalog_views, connection_views, gitlab_evidence_views, host_views, inventory_manage_views, inventory_views, manual_alert_views, repository_views, squad_views, tenable_views, view_as, views
 
 app_name = "zenvi"
 urlpatterns = [
@@ -36,6 +36,13 @@ urlpatterns = [
     path("ativos/<int:asset_id>/alertar/", manual_alert_views.alert_team, name="alert_asset"),
     path("vulnerabilidades/<int:finding_id>/alertar/", manual_alert_views.alert_team, name="alert_finding"),
     path("repositorios/busca/", repository_views.code_search_view, name="code_search"),
+    path("repositorios/endpoints/", catalog_views.endpoints, name="endpoints"),
+    path("repositorios/tecnologias/", catalog_views.technologies, name="technologies"),
+    path("repositorios/<int:asset_id>/tecnologias/", catalog_views.project_technology, name="project_technology"),
+    path("cves/", catalog_views.cve_lookup, name="cve_lookup"),
+    path("infraestrutura/", tenable_views.infrastructure, name="infrastructure"),
+    path("infraestrutura/tenable/<int:feed_id>/", tenable_views.tenable_findings, name="tenable_findings"),
+    path("conexoes/<int:connection_id>/tenable/<int:feed_id>/escopo/", tenable_views.tenable_source_settings, name="tenable_source_settings"),
     path("repositorios/vazamentos/", repository_views.leaks, name="leaks"),
     path("vulnerabilidades/<int:finding_id>/", views.finding_detail, name="finding"),
     path("dashboard/salvar/", views.save_dashboard, name="save"),

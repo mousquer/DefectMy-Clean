@@ -1,7 +1,14 @@
 {% extends "zenvi/base.html" %}
 {% block title %}Busca de código · {{ security_app_name }}{% endblock %}
 {% block content %}
+<style>
+  .search-branch { border-bottom: 1px solid var(--line); }
+  .search-branch > summary { padding: .6rem .35rem; overflow-wrap: anywhere; }
+  .search-branch > summary:hover { background: var(--surface-accent); }
+  .search-indent { margin-inline-start: .8rem; padding-inline-start: .8rem; border-inline-start: 1px solid var(--line); }
+</style>
 <h1>Busca de código</h1>
+<p class="actions"><a href="{% url 'zenvi:endpoints' %}">Buscar endpoints publicados</a></p>
 <section class="panel">
   <p class="muted">Busque palavras e frases nos arquivos da branch principal dos repositórios GitLab do seu escopo.</p>
   {% if total %}
@@ -18,32 +25,24 @@
     <p>Nenhuma conexão GitLab ativa com repositórios sincronizados no seu escopo.</p>
   {% endif %}
 </section>
-{% if reports %}
-  {% if batch_info %}<h2>Lote {{ batch_info.0 }} de {{ batch_info.1 }}</h2>{% endif %}
-  {% for asset, result in reports %}
-    <section class="panel">
-      <h2 class="wrap">{{ asset }}</h2>
-      {% if result.error %}<p role="status">{{ result.error }}</p>{% endif %}
-      {% if result.partial %}<p class="muted">Resultado parcial. Alguns arquivos ou ocorrências ficaram fora desta consulta.</p>{% endif %}
-      {% if result.matches %}
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Arquivo</th><th>Linha</th><th>Trecho</th></tr></thead>
-          <tbody>
-          {% for item in result.matches %}
-            <tr>
-              <td>{% if item.url %}<a href="{{ item.url }}">{{ item.file }}</a>{% else %}{{ item.file }}{% endif %}</td>
-              <td>{{ item.line }}</td>
-              <td><code class="description">{{ item.fragment }}</code></td>
-            </tr>
-          {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% elif not result.error %}
-        <p>Nenhuma ocorrência encontrada nos arquivos consultados.</p>
-      {% endif %}
-    </section>
-  {% endfor %}
+{% if searched %}
+<section class="panel">
+  <h2>Resultados{% if batch_info %} · Lote {{ batch_info.0 }} de {{ batch_info.1 }}{% endif %}</h2>
+  {% if folders %}
+    {% for folder in folders %}{% include "zenvi/search_group.html" with folder=folder only %}{% endfor %}
+  {% else %}
+    <p>Nenhuma ocorrência encontrada nos repositórios consultados.</p>
+  {% endif %}
+  {% if issues %}
+    <details>
+      <summary>{{ issues|length }} consulta(s) parcial(is) ou indisponível(is)</summary>
+      <ul>
+        {% for asset, result in issues %}
+        <li class="wrap">{{ asset }} · {% if result.error %}{{ result.error }}{% else %}Alguns arquivos ou ocorrências ficaram fora da consulta.{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+</section>
 {% endif %}
 {% endblock %}

@@ -1,10 +1,11 @@
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db import transaction
 
 from .gitlab_evidence import REPORTS
 from .integration_credentials import CREDENTIAL_FIELDS, configured_credentials, encryption_configured, masked_credential
 from .google_chat import validate_webhook
-from .models import Connection, IntegrationOrigin, ScanFeed
+from .models import Asset, Connection, IntegrationOrigin, ScanFeed
 from .providers import DATADOG_SITES, integration_origins, origin, validate_connection_options
 
 
@@ -212,9 +213,10 @@ class ProviderForm(forms.ModelForm):
 
 
 class ReportSourceForm(forms.ModelForm):
+    asset_name = forms.CharField(label="Nome do novo ativo independente", max_length=120, required=False)
     class Meta:
         model = ScanFeed
-        fields = ("asset", "name", "category", "scan_type", "external_id", "artifact_path")
+        fields = ("asset", "asset_name", "name", "category", "scan_type", "external_id", "artifact_path")
 
     def __init__(self, *args, source, connection=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -245,6 +247,12 @@ class ReportSourceForm(forms.ModelForm):
                 self.fields["external_id"] = forms.UUIDField(label="UUID do ativo WAS")
         if source != ScanFeed.Source.GITLAB:
             del self.fields["artifact_path"]
+        if source in {ScanFeed.Source.NETWORK, ScanFeed.Source.WAS}:
+            self.fields["asset"].required = False
+            self.fields["asset"].label = "Ativo existente (opcional)"
+            self.fields["asset_name"].help_text = "Preencha para cadastrar um alvo Tenable independente de repositório."
+        else:
+            del self.fields["asset_name"]
 
     def clean_artifact_path(self):
         value = self.cleaned_data["artifact_path"]
@@ -256,12 +264,29 @@ class ReportSourceForm(forms.ModelForm):
         cleaned = super().clean()
         asset = cleaned.get("asset")
         name = cleaned.get("name")
+        new_name = cleaned.get("asset_name")
+        if self.source in {ScanFeed.Source.NETWORK, ScanFeed.Source.WAS} and bool(asset) == bool(new_name):
+            self.add_error("asset_name", "Informe um nome para o novo ativo ou escolha um ativo existente.")
         if asset and name and ScanFeed.objects.filter(asset=asset, name=name).exists():
             self.add_error("name", "Já existe uma fonte com esse nome para o ativo.")
         return cleaned
 
+    @transaction.atomic
     def save(self, commit=True):
         if self.source in {ScanFeed.Source.NETWORK, ScanFeed.Source.WAS}:
             self.instance.scan_type = self.scan_type
             self.instance.external_id = str(self.cleaned_data["external_id"])
+            if self.instance.asset_id is None:
+                self.instance.asset = self.create_tenable_asset()
         return super().save(commit=commit)
+
+    def create_tenable_asset(self):
+        from dojo.models import Product, Product_Type
+
+        category, _ = Product_Type.objects.get_or_create(name="Inventário Tenable")
+        kind = Asset.Kind.NETWORK if self.source == ScanFeed.Source.NETWORK else Asset.Kind.WEB
+        title = self.cleaned_data["asset_name"]
+        name = f"{title} · {self.instance.get_source_display()} {self.instance.connection_id}/{self.instance.external_id}"
+        product, _ = Product.objects.get_or_create(name=name[:255], defaults={"prod_type": category, "description": title})
+        asset, _ = Asset.objects.get_or_create(product=product, defaults={"kind": kind})
+        return asset

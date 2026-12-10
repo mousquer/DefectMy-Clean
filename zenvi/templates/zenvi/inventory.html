@@ -45,7 +45,7 @@
   <p><strong>Vulnerabilidades</strong> conta todos os achados importados e abertos do repositório, de acordo com seu escopo. Duplicados, arquivados, mitigados, falsos positivos, fora do escopo e riscos aceitos ficam fora. Um achado pode ter mais de um CVE ou nenhum.</p>
   <p><strong>SCA</strong> conta só os achados abertos de análise de dependências. A cobertura indica se existe relatório importado e se corresponde ao último commit. Confira a cobertura ao interpretar um zero.</p>
 </details>
-<p class="actions"><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
+<p class="actions"><a href="{% url 'zenvi:endpoints' %}">Buscar endpoints</a><a href="{% url 'zenvi:code_search' %}">Buscar trechos</a><a href="{% url 'zenvi:leaks' %}">Ver vazamentos</a></p>
 <section class="panel">
   <form method="get" class="actions">
     <input type="hidden" name="view" value="{{ mode }}">
@@ -96,6 +96,7 @@
         </td>
         <td>
           <div class="repository-actions">
+            <a class="button secondary repository-action" href="{% url 'zenvi:project_technology' asset.pk %}">Tecnologias e endpoints</a>
             {% if asset.gitlab_id %}
               <a class="button secondary repository-action" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
                  aria-label="Buscar no código em {{ asset.repository_name }}">

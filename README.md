@@ -245,7 +245,17 @@ O comando usa um bloqueio do PostgreSQL para impedir duas sincronizações paral
 
 Em **Conexões**, Admin e Super Admin podem clicar em **Parar sincronização** na conexão selecionada. Se estiver na fila, ela é retirada imediatamente. Se estiver em andamento, aparece **Parando…** até o worker encerrar no próximo ponto seguro. Importações já concluídas ficam gravadas e a última sincronização bem-sucedida continua registrada. A parada vale para a importação no DefectMy. Um scan ou uma exportação iniciados no provedor podem continuar lá. Após **Cancelada**, use **Sincronizar agora** para iniciar outra execução.
 
-No Tenable WAS, a importação aguarda uma exportação completa. Se um lote JSON estiver inválido ou faltar, o DefectMy preserva os relatórios WAS anteriores e mostra o erro em **Conexões**. Em Tenable Redes, o programa valida o arquivo **.nessus** antes de importar. [Documentação de exportação do Tenable](https://developer.tenable.com/docs/vm-and-was-integrations)
+No Tenable WAS, a importação aguarda uma exportação completa. Se um lote JSON estiver inválido ou faltar, o DefectMy preserva os relatórios WAS anteriores e mostra o erro em **Conexões**. A janela do WAS pode omitir achados antigos, então a ausência no JSON não encerra achados. Em Tenable Redes, o programa valida o arquivo **.nessus** antes de importar. [Documentação de exportação do Tenable](https://developer.tenable.com/docs/vm-and-was-integrations)
+
+## Tecnologias, CVEs e endpoints
+
+**Tecnologias** agrupa projetos pela linguagem e permite filtrar a versão declarada em arquivos de configuração. As evidências dos repositórios descobertos são coletadas em lotes de até 30, a cada cinco minutos. Para adiantar um lote, execute `docker compose exec -T uwsgi python manage.py zenvi_refresh_inventory`. O painel mostra o arquivo de origem e sinaliza versões de commits anteriores. **Busca de código** agrupa somente os repositórios com trechos encontrados.
+
+**Buscar endpoints** pesquisa os endereços declarados em ambientes GitLab, na página inicial do GitHub e em arquivos de ingresso conhecidos na raiz. Em **Repositórios → Tecnologias e endpoints**, administradores podem confirmar ou cadastrar URLs. A aplicação conserva a URL sem credenciais, parâmetros ou fragmentos e não consulta o endereço de destino.
+
+**CVEs** mantém as atualizações da última semana da NVD em um catálogo local, atualizado a cada seis horas. Uma consulta direta busca registros históricos ausentes no catálogo. A tela mostra achados importados e possíveis projetos afetados pela tecnologia e versão declaradas. O cruzamento usa CPEs de runtimes e dependências conhecidas, sem enviar dados dos projetos à NVD. Para carregar a lista na primeira implantação, execute `docker compose exec -T uwsgi python manage.py zenvi_refresh_cves`. [API de vulnerabilidades da NVD](https://nvd.nist.gov/developers/vulnerabilities)
+
+**Infraestrutura** mostra os hosts, sistemas operacionais detectados e vulnerabilidades das fontes Tenable. Ao cadastrar uma fonte, use o ID do scan de Redes ou o UUID do ativo WAS e escolha um ativo existente ou crie um ativo independente. Em **Conexões → Tenable → Editar escopo**, pause uma fonte por ID ou UUID. Em Redes, também é possível excluir hosts das novas importações por IP, nome ou UUID entregue no relatório. Achados históricos permanecem disponíveis. [Formato de relatórios Nessus](https://developer.tenable.com/docs/export-file-formats)
 
 ## Busca de código e vazamentos
 

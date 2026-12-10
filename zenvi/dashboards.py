@@ -92,6 +92,7 @@ def findings_for(user, filters=None):
     if role_of(user) == Role.SRE:
         findings = findings.filter(
             Q(test__zenvi_feed__category=ScanFeed.Category.INFRA)
+            | Q(test__zenvi_feed__source=ScanFeed.Source.NETWORK)
             | Q(file_path__iendswith=".yaml") | Q(file_path__iendswith=".yml")
             | Q(test__engagement__product__zenvi_asset__kind=Asset.Kind.NETWORK),
         )

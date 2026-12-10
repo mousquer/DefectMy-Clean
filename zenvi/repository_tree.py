@@ -59,6 +59,8 @@ def repository_tree(rows, *, hide_documentation=False):
             "gitlab": row["gitlab_id"] is not None, "legacy_since": row["legacy_since"],
             "ci": row["gitlab_id"] is not None and row["discoverable"] and row["connection__enabled"],
         }
+        if "matches" in row:
+            leaf["matches"] = row["matches"]
         if docs:
             folder.documentation.append(leaf)
         else:

@@ -164,10 +164,10 @@ class Client:
 
     def request(
         self, method, path, *, missing=False, download=False, timeout=(8, 45),
-        max_bytes=MAX_REPORT_BYTES, **kwargs,
+        max_bytes=MAX_REPORT_BYTES, accept="application/json", **kwargs,
     ):
         url = self.base + path
-        headers = {"Accept": "application/json", **self.headers}
+        headers = {"Accept": accept, **self.headers}
         try:
             for _ in range(4):
                 check_cancellation()

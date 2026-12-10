@@ -1,0 +1,32 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Tecnologias · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Tecnologias</h1>
+<p class="muted">Compare linguagens e versões declaradas. A versão em execução pode depender da imagem ou do deploy.</p>
+<section class="panel">
+  <form method="get" class="actions">
+    <div><label for="language">Linguagem</label><select id="language" name="language"><option value="">Todas</option>
+    {% for language in languages %}<option{% if language == language_filter %} selected{% endif %}>{{ language }}</option>{% endfor %}
+    </select></div>
+    <div><label for="version">Versão</label><input id="version" name="version" value="{{ version_filter }}" maxlength="80" placeholder="Ex.: 3.12"></div>
+    <button>Filtrar</button>
+    <a href="{% url 'zenvi:cve_lookup' %}">Consultar CVEs</a>
+  </form>
+</section>
+<section class="panel">
+  <div class="table-wrap"><table>
+  <thead><tr><th>Linguagem</th><th>Projeto</th><th>Squad</th><th>Tecnologia e versão</th><th>Evidência</th></tr></thead>
+  <tbody>{% for language, asset, evidence in page %}
+    <tr>
+      <td>{{ language }}</td>
+      <td><a href="{% url 'zenvi:project_technology' asset.pk %}">{{ asset }}</a></td>
+      <td>{{ asset.squad|default:"—" }}</td>
+      <td>{% for row in evidence %}<div>{{ row.name }} <strong>{{ row.version }}</strong></div>{% empty %}Versão desconhecida{% endfor %}</td>
+      <td>{% for row in evidence %}<div><code>{{ row.source }}</code></div>{% endfor %}
+      {% if evidence and asset.evidence_commit != asset.commit_sha %}<strong>Commit anterior</strong>{% endif %}</td>
+    </tr>
+  {% empty %}<tr><td colspan="5">Nenhum projeto para os filtros informados.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

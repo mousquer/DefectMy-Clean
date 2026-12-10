@@ -1,0 +1,26 @@
+{% extends "zenvi/base.html" %}
+{% block title %}{{ asset.repository_name }} · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:inventory' %}">← Repositórios</a></p>
+<h1 class="wrap">{{ asset }}</h1>
+<section class="panel">
+  <h2>Endpoints do projeto</h2>
+  {% for item in endpoints %}
+    <p class="wrap"><a href="{{ item.url }}">{{ item.url }}</a> · {{ item.source }}{% if item.environment %} · {{ item.environment }}{% endif %}{% if not item.confirmed %} · A confirmar{% endif %}</p>
+  {% empty %}<p>Nenhum endpoint registrado.</p>{% endfor %}
+  {% if form %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button>Salvar endpoints</button>
+    </form>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Versões registradas</h2>
+  {% if stale %}<p>As evidências são de um commit anterior. Sincronize a conexão para atualizar.</p>{% endif %}
+  {% for row in asset.technology_evidence %}
+    <p>{{ row.name }} <strong>{{ row.version }}</strong> · <code>{{ row.source }}</code></p>
+  {% empty %}<p>Nenhuma versão identificada nos arquivos de configuração consultados.</p>{% endfor %}
+</section>
+{% endblock %}

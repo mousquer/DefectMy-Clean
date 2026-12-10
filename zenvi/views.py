@@ -40,6 +40,7 @@ def company_context(request):
         "configure": can_configure(request.user), "owner": role == "owner",
         "has_inventory": role not in {None, Role.MANAGER, Role.SRE},
         "has_calendar": can_open_findings(request.user),
+        "has_infrastructure": role in {"owner", Role.ADMIN, Role.SRE},
     }
 
 

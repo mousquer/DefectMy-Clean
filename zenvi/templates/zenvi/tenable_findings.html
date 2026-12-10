@@ -1,0 +1,14 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Vulnerabilidades Tenable · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:infrastructure' %}">← Infraestrutura</a></p>
+<h1>{{ feed.asset }}</h1>
+<section class="panel">
+  <h2>{{ feed.get_source_display }} · {{ feed.name }}</h2>
+  <div class="table-wrap"><table><thead><tr><th>Vulnerabilidade</th><th>Severidade</th><th>Data</th><th>Situação</th></tr></thead>
+    <tbody>{% for finding in page %}<tr><td><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a></td><td>{{ finding.severity }}</td><td>{{ finding.date|date:"d/m/Y" }}</td><td>{% if finding.is_mitigated %}Mitigado{% elif finding.active %}Ativo{% else %}Inativo{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="4">Nenhum achado importado.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

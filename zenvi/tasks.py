@@ -16,6 +16,20 @@ def send_manual_alert(request_id, squad_id, subject, message, **_task_context):
     send_queued_alert(request_id, squad_id, subject, message)
 
 
+@shared_task(name="zenvi.tasks.refresh_cves", ignore_result=True, soft_time_limit=480, time_limit=510)
+def refresh_cves(**_task_context):
+    from .cve_catalog import refresh_catalog
+
+    refresh_catalog()
+
+
+@shared_task(name="zenvi.tasks.refresh_repository_evidence", ignore_result=True, soft_time_limit=250, time_limit=280)
+def refresh_repository_evidence(**_task_context):
+    from .repository_refresh import refresh_repository_inventory
+
+    refresh_repository_inventory()
+
+
 @shared_task(
     name="zenvi.tasks.synchronize_connections", ignore_result=True,
     soft_time_limit=780, time_limit=810,

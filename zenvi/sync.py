@@ -15,10 +15,11 @@ from django.utils.dateparse import parse_date, parse_datetime
 from .models import Asset, Reference, ScanFeed, Squad
 from .providers import CVE, MAX_REPORT_BYTES, GitHub, GitLab, IntegrationError, Movidesk, Tenable, Vanta, gitlab_project_in_scope, https_link
 from .sync_control import check_cancellation
+from .tenable_inventory import import_network
 
 
 @transaction.atomic
-def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch=None, scan_date=None):
+def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch=None, scan_date=None, allow_close=True):
     from dojo.importers.services import import_scan, reimport_scan
     from dojo.models import Dojo_User, Engagement
     from dojo.tools.factory import get_choices_sorted
@@ -42,7 +43,7 @@ def import_report(feed_id, user, name, data, *, job_id=None, commit=None, branch
     actor = Dojo_User.objects.get(pk=user.pk)
     options = {
         "user": actor, "scan_file": SimpleUploadedFile(name, data), "scan_type": kind,
-        "test_title": f"Zenvi / {feed.name}", "close_old_findings": feed.close_missing,
+        "test_title": f"Zenvi / {feed.name}", "close_old_findings": feed.close_missing and allow_close,
         "commit_hash": commit, "branch_tag": branch, "build_id": str(job_id) if job_id else None,
         "scan_date": scan_date or timezone.now(), "deduplication_execution_mode": "sync",
         "report_cves": reported_cves(kind, data),
@@ -350,7 +351,7 @@ def sync_tenable(connection, user):
             if feed.scan_type != "Tenable Scan":
                 raise IntegrationError('Configure "Tenable Scan" para relatórios de rede.')
             report = client.network_report(feed.external_id)
-            import_report(feed.pk, user, "tenable.nessus", report)
+            import_network(feed.pk, user, report)
         except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
             yield f"Fonte {feed.pk}: {safe_message(exc)}"
 
@@ -399,7 +400,7 @@ def sync_tenable(connection, user):
             try:
                 if not findings and feed.close_missing:
                     raise IntegrationError("Exportação sem achados para o UUID WAS. Confirme o ativo antes de encerrar.")
-                import_report(feed.pk, user, "tenable-was.json", report)
+                import_report(feed.pk, user, "tenable-was.json", report, allow_close=False)
             except (IntegrationError, ValidationError, ValueError, KeyError, TypeError) as exc:
                 yield f"Fonte {feed.pk}: {safe_message(exc)}"
 

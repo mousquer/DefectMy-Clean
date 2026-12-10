@@ -1,0 +1,24 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Endpoints publicados · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Endpoints publicados</h1>
+<p class="muted">Consulte domínios e URLs registrados ou declarados no repositório. Confirme a exposição de cada endereço antes de tratá-lo como público.</p>
+<section class="panel">
+  <form method="get" class="actions">
+    <div><label for="endpoint-query">Domínio ou trecho da URL</label><input id="endpoint-query" name="q" value="{{ term }}" maxlength="250" placeholder="Ex.: api.example.com"></div>
+    <button>Pesquisar</button>
+  </form>
+</section>
+<section class="panel">
+  {% for asset, urls in page %}
+    <details open>
+      <summary>{{ asset }} · {{ urls|length }} endpoint(s)</summary>
+      <ul>{% for item in urls %}
+        <li class="wrap"><a href="{{ item.url }}">{{ item.url }}</a> <span class="muted">· {{ item.source }}{% if item.environment %} · {{ item.environment }}{% endif %}{% if not item.confirmed %} · A confirmar{% endif %}</span></li>
+      {% endfor %}</ul>
+      <p><a href="{% url 'zenvi:project_technology' asset.pk %}">Abrir projeto</a></p>
+    </details>
+  {% empty %}<p>Nenhum endpoint corresponde à pesquisa.</p>{% endfor %}
+  {% include "zenvi/pagination.html" %}
+</section>
+{% endblock %}

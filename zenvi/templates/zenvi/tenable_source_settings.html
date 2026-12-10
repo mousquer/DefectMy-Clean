@@ -1,0 +1,14 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Escopo Tenable · {{ security_app_name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'zenvi:connection_edit' feed.connection_id %}">← Conexão Tenable</a></p>
+<h1>Escopo de importação</h1>
+<p>{{ feed.asset }} · {{ feed.get_source_display }} · {{ feed.external_id }}</p>
+<section class="panel">
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button>Salvar escopo</button>
+  </form>
+</section>
+{% endblock %}

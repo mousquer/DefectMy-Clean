@@ -14,6 +14,7 @@ from .code_search import MAX_PROJECTS, SECRET_PATTERNS, redact_line, safe_path, 
 from .dashboards import findings_for, is_open
 from .models import Asset
 from .providers import integration_origins, origin
+from .repository_tree import repository_tree
 from .secret_reports import SECRET_REPORTS
 from .views import company_context, filter_query
 
@@ -86,8 +87,19 @@ def code_search_view(request):
                 batch_info = (batch, (total + MAX_PROJECTS - 1) // MAX_PROJECTS)
         else:
             form.add_error("batch", "Não há repositórios neste lote.")
+    hits = [
+        {
+            "pk": asset.pk, "gitlab_path": asset.gitlab_path, "github_path": "", "gitlab_id": asset.gitlab_id,
+            "connection__options": asset.connection.options, "connection__enabled": True, "discoverable": True,
+            "product__name": "", "web_url": asset.web_url, "open_findings": 0, "legacy_since": None,
+            "matches": result.matches,
+        }
+        for asset, result in reports or [] if result.matches
+    ]
     return render(request, "zenvi/code_search.html", {
-        **company_context(request), "form": form, "reports": reports,
+        **company_context(request), "form": form, "searched": reports is not None,
+        "folders": repository_tree(hits),
+        "issues": [(item, result) for item, result in reports or [] if result.error or result.partial],
         "total": total, "batch_info": batch_info, "batch_size": MAX_PROJECTS,
     })
 

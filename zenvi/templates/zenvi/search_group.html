@@ -1,0 +1,15 @@
+<details class="search-branch"{% if folder.open %} open{% endif %} data-group="{{ folder.path }}">
+  <summary>{{ folder.name }} <span class="muted">· {{ folder.count }} repositório(s)</span></summary>
+  <div class="search-indent">
+    {% for child in folder.folders %}{% include "zenvi/search_group.html" with folder=child only %}{% endfor %}
+    {% for repo in folder.projects %}{% include "zenvi/search_repository.html" with repo=repo only %}{% endfor %}
+    {% if folder.documentation %}
+      <details class="search-branch">
+        <summary>Documentação</summary>
+        <div class="search-indent">
+          {% for repo in folder.documentation %}{% include "zenvi/search_repository.html" with repo=repo only %}{% endfor %}
+        </div>
+      </details>
+    {% endif %}
+  </div>
+</details>

@@ -1,0 +1,25 @@
+{% extends "zenvi/base.html" %}
+{% block title %}Infraestrutura · {{ security_app_name }}{% endblock %}
+{% block content %}
+<h1>Infraestrutura</h1>
+<section class="panel">
+  <form method="get" class="actions">
+    <div><label for="infra-term">Host, IP ou sistema operacional</label><input id="infra-term" name="q" value="{{ term }}" maxlength="120"></div><button>Filtrar</button>
+  </form>
+</section>
+{% for feed, hosts in page %}
+<section class="panel">
+  <h2>{{ feed.asset }}</h2>
+  <p>{{ feed.get_source_display }} · {{ feed.name }}{% if not feed.enabled %} · Importação pausada{% endif %}</p>
+  <p class="actions"><a href="{% url 'zenvi:tenable_findings' feed.pk %}">Ver vulnerabilidades</a>
+  {% if configure and feed.connection_id %}<a href="{% url 'zenvi:tenable_source_settings' feed.connection_id feed.pk %}">Editar escopo</a>{% endif %}</p>
+  {% if feed.source == "network" %}
+    {% if feed.tenable_snapshot_at %}<p>Hosts da última importação em {{ feed.tenable_snapshot_at|date:"d/m/Y H:i" }}</p>{% endif %}
+    <div class="table-wrap"><table><thead><tr><th>Host</th><th>IP</th><th>Sistema operacional detectado</th><th>Vulnerabilidades no relatório</th></tr></thead>
+    <tbody>{% for host in hosts %}<tr><td>{{ host.name }}{% if host.uuid %}<div class="muted">{{ host.uuid }}</div>{% endif %}</td><td>{{ host.ip|default:"—" }}</td><td>{{ host.systems|join:", "|default:"Não identificado" }}</td><td>{{ host.findings }}</td></tr>
+    {% empty %}<tr><td colspan="4">Nenhum host disponível para este filtro.</td></tr>{% endfor %}</tbody></table></div>
+  {% endif %}
+</section>
+{% empty %}<section class="panel"><p>Nenhuma fonte Tenable disponível para este filtro.</p></section>{% endfor %}
+{% include "zenvi/pagination.html" %}
+{% endblock %}

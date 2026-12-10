@@ -1,0 +1,20 @@
+<details class="search-branch">
+  <summary>{{ repo.name }} <span class="muted">· {{ repo.matches|length }} ocorrência(s)</span></summary>
+  <div class="search-indent">
+    <p class="muted wrap">{{ repo.path }}</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Arquivo</th><th>Linha</th><th>Trecho</th></tr></thead>
+        <tbody>
+          {% for item in repo.matches %}
+          <tr>
+            <td>{% if item.url %}<a href="{{ item.url }}">{{ item.file }}</a>{% else %}{{ item.file }}{% endif %}</td>
+            <td>{{ item.line }}</td>
+            <td><code class="description">{{ item.fragment }}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</details>
