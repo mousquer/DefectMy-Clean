@@ -17,7 +17,18 @@ COLUMNS = {
 DEFAULT_COLUMNS = ("severity", "cves", "environment", "sla", "age", "links")
 
 
+def business_unit_choices(assets):
+    units = {}
+    names = assets.exclude(squad__business_unit="").filter(squad__isnull=False).order_by(
+        "squad__business_unit",
+    ).values_list("squad__business_unit", flat=True).distinct()
+    for name in names:
+        units.setdefault(name.lower(), name)
+    return [("", "Todas"), *units.items()]
+
+
 class DashboardFilters(forms.Form):
+    business_unit = forms.ChoiceField(required=False, label="BU")
     squad = forms.ModelChoiceField(queryset=Squad.objects.none(), required=False, label="Squad")
     asset = forms.ModelChoiceField(queryset=Asset.objects.none(), required=False, label="Ativo")
     exposure = forms.ChoiceField(choices=[("", "Todos"), *Asset.Exposure.choices], required=False, label="Tipo de produto")
@@ -44,6 +55,7 @@ class DashboardFilters(forms.Form):
     def __init__(self, data, *, user):
         super().__init__(data)
         assets = scoped_assets(user)
+        self.fields["business_unit"].choices = business_unit_choices(assets)
         role = role_of(user)
         if role == Role.SRE:
             self.fields.pop("asset")
@@ -78,6 +90,8 @@ def findings_for(user, filters=None):
             assets = assets.filter(**{field: filters[field]})
     if filters.get("asset"):
         assets = assets.filter(pk=filters["asset"].pk)
+    if filters.get("business_unit"):
+        assets = assets.filter(squad__business_unit__iexact=filters["business_unit"])
     for key, field in {"technology": "technologies", "tag": "tags"}.items():
         if filters.get(key):
             assets = assets.filter(**{f"{field}__icontains": filters[key]})

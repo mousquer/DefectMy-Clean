@@ -24,7 +24,7 @@ class TeamContactChoice(forms.ModelChoiceField):
 class SquadForm(forms.ModelForm):
     class Meta:
         model = Squad
-        fields = ("name", *RESPONSIBLE_FIELDS, "alert_owners", "gitlab_connection", "gitlab_group", "okta_group")
+        fields = ("name", "business_unit", *RESPONSIBLE_FIELDS, "alert_owners", "gitlab_connection", "gitlab_group", "okta_group")
         help_texts = {
             "gitlab_group": "Caminho do grupo, por exemplo empresa/plataforma. Inclui os subgrupos na próxima sincronização.",
             "okta_group": "Nome exato do grupo enviado no ID token. O primeiro login cria acesso DEV a este squad.",

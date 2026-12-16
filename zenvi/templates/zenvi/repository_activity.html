@@ -1,0 +1,10 @@
+<dl class="facts">
+  <div><dt>Último commit</dt><dd>
+    {% if commit_at %}{% if commit_url %}<a href="{{ commit_url }}">{{ commit_at|date:"d/m/Y H:i" }}</a>{% else %}{{ commit_at|date:"d/m/Y H:i" }}{% endif %}
+    {% else %}Sem data coletada{% endif %}
+  </dd></div>
+  <div><dt>Última atividade de MR/PR</dt><dd>
+    {% if mr_at %}{% if mr_url %}<a href="{{ mr_url }}">{{ mr_at|date:"d/m/Y H:i" }}</a>{% else %}{{ mr_at|date:"d/m/Y H:i" }}{% endif %}
+    {% else %}Sem data coletada{% endif %}
+  </dd></div>
+</dl>

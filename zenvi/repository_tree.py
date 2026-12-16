@@ -58,6 +58,9 @@ def repository_tree(rows, *, hide_documentation=False):
             "pk": row["pk"], "name": name, "path": path, "url": row["web_url"], "open_findings": row["open_findings"],
             "gitlab": row["gitlab_id"] is not None, "legacy_since": row["legacy_since"],
             "provider_findings": row.get("provider_findings", 0),
+            "commit_at": row.get("commit_at"), "commit_url": row.get("commit_url"),
+            "mr_at": row.get("mr_at"), "mr_url": row.get("mr_url"),
+            "team": row.get("squad__name"), "business_unit": row.get("squad__business_unit"),
             "ci": row["gitlab_id"] is not None and row["discoverable"] and row["connection__enabled"],
         }
         if "matches" in row:

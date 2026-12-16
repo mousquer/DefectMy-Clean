@@ -1,0 +1,4 @@
+{% if location.file %}<code>{{ location.file }}{% if location.line %}:{{ location.line }}{% endif %}</code>{% endif %}
+{% if location.package %}<div>{{ location.package }}{% if location.version %} {{ location.version }}{% endif %}</div>{% endif %}
+{% if location.image %}<div>{{ location.image }}</div>{% endif %}
+{% if not location.file and not location.package and not location.image %}<span class="muted">Local não informado</span>{% endif %}

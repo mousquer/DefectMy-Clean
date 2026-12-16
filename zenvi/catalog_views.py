@@ -9,13 +9,15 @@ from django.views.decorators.http import require_GET, require_http_methods
 from dojo.decorators import dojo_ratelimit
 
 from .access import can_open_findings, require_configuration
+from .code_search import redact_line
 from .cve_catalog import candidates, find_record
-from .dashboards import findings_for
+from .dashboards import findings_for, is_open
 from .models import Asset, CveRecord, RepositoryAlert
 from .providers import CVE, IntegrationError
+from .repository_reporting import repositories_with_cve
 from .repository_views import repository_scope
 from .technology_inventory import endpoint_url
-from .views import company_context, filter_query
+from .views import company_context, filter_query, finding_display_location
 
 
 class EndpointForm(forms.Form):
@@ -135,7 +137,7 @@ def cve_lookup(request):
     context = company_context(request)
     scope = repository_scope(request) if context["has_inventory"] else Asset.objects.none()
     identifier = request.GET.get("cve", "").strip().upper()[:32]
-    record = error = None
+    record = error = matched_projects = None
     candidate_page = confirmed = external = []
     if identifier:
         if not CVE.fullmatch(identifier):
@@ -145,18 +147,23 @@ def cve_lookup(request):
                 record = find_record(identifier)
             except (IntegrationError, ValueError, KeyError, TypeError):
                 error = "A consulta à NVD está indisponível. Os achados importados continuam disponíveis."
+            if context["has_inventory"]:
+                matched_projects = repositories_with_cve(scope, request.user, identifier).count()
             external = RepositoryAlert.objects.filter(asset_id__in=scope.values("pk"), present=True, cves__contains=[identifier])
             confirmed = findings_for(request.user, {"cve": identifier}).select_related(
-                "test__engagement__product__zenvi_asset", "test__zenvi_feed", "test__test_type",
+                "test__engagement__product__zenvi_asset__squad", "test__zenvi_feed", "test__test_type",
             ).order_by("-date", "pk")
-            already_found = confirmed.filter(active=True, is_mitigated=False, false_p=False, out_of_scope=False).values("test__engagement__product_id")
+            already_found = confirmed.filter(is_open()).values("test__engagement__product_id")
             projects = scope.exclude(product_id__in=already_found).exclude(pk__in=external.filter(is_open=True).values("asset_id"))
             candidate_page = Paginator(candidates(projects, record), 25).get_page(request.GET.get("page"))
             confirmed = Paginator(confirmed, 30).get_page(request.GET.get("import_page"))
-            external = Paginator(external.select_related("asset__product").order_by("-is_open", "source", "pk"), 30).get_page(request.GET.get("provider_page"))
+            for finding in confirmed:
+                finding.display_title = redact_line(finding.title)
+                finding.display_location = finding_display_location(finding)
+            external = Paginator(external.select_related("asset__product", "asset__squad").order_by("-is_open", "source", "pk"), 30).get_page(request.GET.get("provider_page"))
     return render(request, "zenvi/cve_catalog.html", {
         **context, "identifier": identifier, "record": record, "error": error,
-        "confirmed": confirmed, "external": external,
+        "confirmed": confirmed, "external": external, "matched_projects": matched_projects,
         "page": candidate_page, "query": filter_query(request),
         "recent": [] if identifier else CveRecord.objects.order_by("-modified_at", "cve_id")[:30],
     })

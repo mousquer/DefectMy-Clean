@@ -12,7 +12,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .code_search import redact_line
+from .code_search import redact_line, safe_path
 from .models import Asset, RepositoryAlert
 from .providers import CVE, HttpIntegrationError, IntegrationError, origin, validate_connection_options
 from .repository_refresh import CLIENTS, current_project
@@ -25,7 +25,15 @@ GITLAB_QUERY = """
 query ProjectSecurityReport($path: ID!, $after: String) {
   project(fullPath: $path) {
     vulnerabilities(first: 60, after: $after) {
-      nodes { id title state severity reportType detectedAt vulnerabilityPath identifiers { externalId name } }
+      nodes {
+        id title state severity reportType detectedAt vulnerabilityPath identifiers { externalId name }
+        location {
+          ... on VulnerabilityLocationDependencyScanning { file dependency { package { name } version } }
+          ... on VulnerabilityLocationContainerScanning { image dependency { package { name } version } }
+          ... on VulnerabilityLocationSast { file startLine }
+          ... on VulnerabilityLocationSecretDetection { file startLine }
+        }
+      }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -42,7 +50,20 @@ def provider_link(value, base):
     return parsed._replace(query="", fragment="").geturl()
 
 
-def source_alert(key, title, state, severity, scanner, identifiers, url, detected):
+def gitlab_alert_location(location):
+    dependency = location.get("dependency") or {}
+    package = dependency.get("package") or {}
+    result = {"file": safe_path(location.get("file"))}
+    for key, value in (("package", package.get("name")), ("version", dependency.get("version")), ("image", location.get("image"))):
+        if isinstance(value, str) and value:
+            result[key] = redact_line(value)
+    line = str(location.get("startLine") or "")
+    if result["file"] and re.fullmatch(r"[1-9][0-9]{0,8}", line):
+        result["line"] = int(line)
+    return {key: value for key, value in result.items() if value}
+
+
+def source_alert(key, title, state, severity, scanner, identifiers, url, detected, *, location=None):
     if not isinstance(key, (str, int)) or not key or not isinstance(state, str):
         raise IntegrationError("O provedor retornou um alerta sem ID ou estado.")
     return {
@@ -50,6 +71,7 @@ def source_alert(key, title, state, severity, scanner, identifiers, url, detecte
         "state": state.upper()[:30], "severity": severity if severity in SEVERITIES else "UNKNOWN",
         "scanner": scanner[:80], "cves": sorted({value.upper() for value in identifiers if isinstance(value, str) and CVE.fullmatch(value)}),
         "url": url, "detected_at": parse_datetime(detected) if isinstance(detected, str) else None,
+        "location": location or {},
     }
 
 
@@ -66,7 +88,7 @@ def gitlab_alerts(client, asset):
         project = (result.get("data") or {}).get("project") or {}
         report = project.get("vulnerabilities")
         if not isinstance(report, dict):
-            raise IntegrationError("Relatório Ultimate invisível ao token. Confira read_api e o acesso ao relatório no projeto.")
+            raise IntegrationError("Relatório Ultimate indisponível. Confira read_api e a permissão de visualizar o relatório. Reporter padrão cobre inventário e artefatos permitidos.")
         page, nodes = report.get("pageInfo"), report.get("nodes")
         if not isinstance(nodes, list) or not isinstance(page, dict) or not isinstance(page.get("hasNextPage"), bool):
             raise IntegrationError("O GitLab retornou um relatório incompleto.")
@@ -77,7 +99,7 @@ def gitlab_alerts(client, asset):
             yield source_alert(
                 item["id"], "Segredo detectado pelo GitLab" if secret_alert else item["title"], item["state"],
                 item.get("severity"), kind, identifiers, provider_link(item.get("vulnerabilityPath"), client.base),
-                item.get("detectedAt"),
+                item.get("detectedAt"), location=gitlab_alert_location(item.get("location") or {}),
             )
         if not page["hasNextPage"]:
             return
@@ -141,7 +163,7 @@ def save_snapshot(asset, source, rows):
     RepositoryAlert.objects.bulk_create(
         [RepositoryAlert(asset=asset, source=source, is_open=item["state"] in OPEN_STATES, present=True, **item) for item in seen.values()],
         update_conflicts=True, unique_fields=["asset", "source", "external_id"],
-        update_fields=["title", "state", "severity", "scanner", "cves", "url", "detected_at", "is_open", "present"],
+        update_fields=["title", "state", "severity", "scanner", "cves", "location", "url", "detected_at", "is_open", "present"],
     )
 
 

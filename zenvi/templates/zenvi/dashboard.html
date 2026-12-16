@@ -60,6 +60,20 @@
   </form>
   {% endif %}
 </section>
+{% if executive and gitlab_coverage %}
+<section class="panel">
+  <h2>Cobertura dos repositórios GitLab por BU</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>BU</th><th>Squads</th><th>Projetos</th><th>Projetos com CVE aberta</th><th>Relatório coletado</th><th>Pendente</th><th>Falha de coleta</th></tr></thead>
+    <tbody>{% for row in gitlab_coverage %}
+      <tr><td>{% if has_inventory and row.unit_key %}<a href="{% url 'zenvi:inventory' %}?business_unit={{ row.unit_key|urlencode }}">{{ row.business_unit }}</a>{% else %}{{ row.business_unit|default:"Sem BU" }}{% endif %}</td>
+        <td>{{ row.squads }}</td><td>{{ row.projects }}</td><td>{{ row.with_cve }}</td><td>{{ row.checked }}</td><td>{{ row.pending }}</td><td>{{ row.failed }}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="muted">Projetos com CVE aberta reúne achados do provedor e do DefectDojo. Cada repositório entra uma vez nessa contagem.</p>
+</section>
+{% endif %}
 <section class="panel">
   <h2>Vulnerabilidades abertas por squad</h2>
   <div class="table-wrap">

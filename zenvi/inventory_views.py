@@ -5,16 +5,17 @@ from django import forms
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Count, Exists, F, Func, OuterRef, Q, Subquery, TextField, Value
-from django.db.models.functions import Coalesce, Lower, NullIf
+from django.db.models.functions import Coalesce, Greatest, Lower, NullIf
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 from dojo.models import Test_Import
 
 from .access import scoped_assets
-from .dashboards import findings_for, is_open, sca_scope
+from .dashboards import business_unit_choices, findings_for, is_open, sca_scope
 from .models import Asset, Connection, RepositoryAlert, ScanFeed, Squad
-from .providers import GROUP_PATH
+from .providers import CVE, GROUP_PATH
+from .repository_reporting import repositories_with_cve
 from .repository_tree import documentation_name, repository_tree
 from .views import company_context, filter_query
 
@@ -23,6 +24,7 @@ SORTS = {
     "findings": ("Vulnerabilidades", "open_findings", "desc"),
     "squad": ("Squad e ambiente", "squad_label", "asc"),
     "language": ("Linguagens", "first_language", "asc"),
+    "activity": ("Última atividade", "latest_activity", "desc"),
     "commit": ("Último commit", "commit_at", "desc"),
     "mr": ("Última atividade de MR/PR", "mr_at", "desc"),
     "sca": ("SCA", "sca_findings", "desc"),
@@ -41,6 +43,9 @@ class FirstLanguage(Func):
 
 
 class RepositoryFilters(forms.Form):
+    business_unit = forms.ChoiceField(label="BU", required=False)
+    cve = forms.CharField(label="CVE aberta", max_length=32, required=False)
+    has_cve = forms.BooleanField(label="Somente projetos com CVE aberta", required=False)
     group = forms.CharField(label="Grupo ou subgrupo", max_length=512, required=False)
     connection = forms.ModelChoiceField(label="Conexão", queryset=Connection.objects.none(), empty_label="Todas", required=False)
     q = forms.CharField(label="Caminho do repositório", max_length=200, required=False)
@@ -57,6 +62,9 @@ class RepositoryFilters(forms.Form):
         super().__init__(*args, **kwargs)
         if legacy:
             self.fields.pop("findings")
+            self.fields.pop("cve")
+            self.fields.pop("has_cve")
+        self.fields["business_unit"].choices = business_unit_choices(assets)
         self.fields["squad"].queryset = Squad.objects.filter(pk__in=assets.values("squad_id")).order_by("name")
         self.fields["connection"].queryset = Connection.objects.filter(pk__in=assets.values("connection_id")).order_by("name")
         environments = {}
@@ -72,6 +80,11 @@ class RepositoryFilters(forms.Form):
         ]
         self.fields["language"].choices = [("", "Todas"), *((key, key) for key in sorted(languages, key=str.casefold))]
 
+    def clean_cve(self):
+        value = self.cleaned_data["cve"].upper()
+        if value and not CVE.fullmatch(value):
+            raise forms.ValidationError("Informe uma CVE no formato CVE-AAAA-NNNN.")
+        return value
 
     def clean_group(self):
         path = self.cleaned_data["group"].strip("/")
@@ -159,6 +172,10 @@ def inventory(request):
             assets = assets.filter(Q(gitlab_path__icontains=term) | Q(github_path__icontains=term))
         if options["squad"]:
             assets = assets.filter(squad=options["squad"])
+        if options["business_unit"]:
+            assets = assets.filter(squad__business_unit__iexact=options["business_unit"])
+        if options.get("cve") or options.get("has_cve"):
+            assets = repositories_with_cve(assets, request.user, options.get("cve"))
         if options["environment"]:
             value = re.escape(options["environment"])
             assets = assets.filter(environments__iregex=rf"(^|,)\s*{value}\s*(,|$)")
@@ -186,6 +203,7 @@ def inventory(request):
         repository_path_order=Lower(Coalesce(NullIf("gitlab_path", Value("")), F("github_path"))),
         squad_label=Lower("squad__name"),
         first_language=FirstLanguage("languages"),
+        latest_activity=Greatest("commit_at", "mr_at"),
     )
     if options.get("findings") == "open":
         rows = rows.filter(open_findings__gt=0)
@@ -218,6 +236,7 @@ def inventory(request):
         leaves = rows.order_by("repository_path_order", "pk").values(
             "pk", "gitlab_path", "github_path", "gitlab_id", "discoverable", "connection__enabled",
             "connection__options", "web_url", "product__name", "open_findings", "provider_findings", "legacy_since",
+            "commit_at", "commit_url", "mr_at", "mr_url", "squad__name", "squad__business_unit",
         )
         tree_page = Paginator(leaves, 50).get_page(request.GET.get("page")) if options.get("group") else None
         folders = repository_tree(tree_page.object_list if tree_page is not None else leaves.iterator(chunk_size=200))

@@ -20,10 +20,11 @@ from dojo.test.models import (
 from dojo.vulnerability.queries import finding_vulnerability_id_strings, vulnerability_id_prefetch
 
 from .access import Role, can_configure, can_open_findings, require_configuration, role_of, scoped_assets
-from .code_search import redact_line
+from .code_search import redact_line, safe_path
 from .dashboards import COLUMNS, DEFAULT_COLUMNS, DashboardFilters, dashboard_stats, findings_for, is_open
 from .models import Asset, Connection, Reference, SavedDashboard, ScanFeed
 from .providers import CVE, MAX_REPORT_BYTES, IntegrationError, summarize
+from .repository_reporting import gitlab_coverage_by_unit
 from .secret_reports import SECRET_REPORTS
 from .sync import import_report, safe_message
 
@@ -81,6 +82,13 @@ def cves_for(finding):
     return sorted({value.upper() for value in values if value and CVE.fullmatch(value)})
 
 
+def finding_display_location(finding):
+    return {
+        "file": safe_path(finding.file_path), "line": finding.line,
+        "package": redact_line(finding.component_name or ""), "version": redact_line(finding.component_version or ""),
+    }
+
+
 def with_details(findings):
     return findings.select_related(
         "test__test_type", "test__environment", "test__zenvi_feed",
@@ -135,6 +143,7 @@ def dashboard(request):
         "columns": [COLUMNS[column] for column in columns], "query": filter_query(request),
         "cards": [(label, stats[key]) for key, label in METRICS.items()], "squads": list(squads),
         "saved": SavedDashboard.objects.filter(user=request.user), "executive": executive,
+        "gitlab_coverage": gitlab_coverage_by_unit(request.user, form.cleaned_data) if executive and form.is_valid() else [],
         "save_values": [(key, value) for key, values in form.data.lists() if key in form.fields for value in values],
         "ai_connections": Connection.objects.filter(enabled=True, provider__in=["claude", "gemini"])
         if can_configure(request.user) else [],

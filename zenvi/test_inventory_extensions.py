@@ -197,6 +197,7 @@ class InventoryExtensionTests(TestCase):
             {
                 **context, "id": str(number), "title": f"Achado {number}", "severity": "CRITICAL" if number < 4 else "HIGH",
                 "identifiers": [{"externalId": "CVE-2026-12345"}], "vulnerabilityPath": f"/org/repo/-/security/vulnerabilities/{number}",
+                "location": {"file": "requirements.txt", "dependency": {"package": {"name": "example-package"}, "version": "1.2.3"}},
             }
             for number in range(31)
         ]
@@ -234,7 +235,68 @@ class InventoryExtensionTests(TestCase):
         page = self.client.get(reverse("zenvi:project_security", args=[self.project.pk]), {"severity": "CRITICAL"})
         self.assertContains(page, "Críticas 4")
         self.assertContains(page, "Altas 27")
+        self.assertContains(page, "requirements.txt")
+        self.assertContains(page, "example-package")
         self.assertEqual(page.context["page"].paginator.count, 4)
+
+    def test_business_unit_tree_and_project_cve_combine_sources_without_leaking_other_squads(self):
+        identifier = "CVE-2026-12345"
+        self.squad.business_unit = "Produtos"
+        self.squad.save(update_fields=["business_unit"])
+        self.restricted.squad = Squad.objects.create(name="Controles", business_unit="Corporativo")
+        self.restricted.save(update_fields=["squad"])
+        self.project.gitlab_path = "empresa/plataforma/backend/busca-com-resultado"
+        self.project.mr_at = timezone.now()
+        self.project.mr_url = "https://gitlab.com/empresa/plataforma/backend/busca-com-resultado/-/merge_requests/10"
+        self.project.security_status = {"gitlab": {"success_at": self.project.mr_at.isoformat()}}
+        self.project.save(update_fields=["gitlab_path", "mr_at", "mr_url", "security_status"])
+        for asset in (self.project, self.restricted):
+            RepositoryAlert.objects.create(
+                asset=asset, source="gitlab", external_id="one", title="Registro do GitLab",
+                cves=[identifier], state="DETECTED", severity="HIGH", is_open=True,
+                location={"file": "package-lock.json", "package": "example-package"},
+            )
+        date = timezone.localdate()
+        now = timezone.now()
+        engagement = Engagement.objects.create(product=self.project.product, name="CI", target_start=date, target_end=date)
+        test_type = Test_Type.objects.create(name="Relatório de CI sintético")
+        test = Test.objects.create(engagement=engagement, test_type=test_type, target_start=now, target_end=now)
+        Finding.objects.create(
+            test=test, title="Registro importado", severity="High", description="Teste",
+            reporter=self.admin, cve=identifier, active=True, file_path="app/dependencies.txt", line=12,
+        )
+
+        self.client.force_login(self.dev)
+        filters = {"business_unit": "produtos", "cve": identifier}
+        page = self.client.get(reverse("zenvi:inventory"), filters)
+        self.assertContains(page, 'data-group="empresa/plataforma/backend"')
+        self.assertContains(page, self.project.mr_url)
+        self.assertNotContains(page, self.empty.gitlab_path)
+        self.assertNotContains(page, "Corporativo")
+        all_cves = self.client.get(reverse("zenvi:inventory"), {"has_cve": "on"})
+        self.assertEqual(all_cves.context["repository_total"], 1)
+        page = self.client.get(reverse("zenvi:central_dashboard"), {**filters, "group": "empresa/plataforma"})
+        self.assertContains(page, self.project.gitlab_path)
+        self.assertNotContains(page, self.restricted.gitlab_path)
+
+        page = self.client.get(reverse("zenvi:project_security", args=[self.project.pk]), {"cve": identifier})
+        self.assertContains(page, "package-lock.json")
+        self.assertContains(page, "app/dependencies.txt:12")
+        self.assertContains(page, "Registro do GitLab")
+        self.assertContains(page, "Registro Importado")
+        self.assertEqual(self.client.get(reverse("zenvi:project_security", args=[self.restricted.pk])).status_code, 404)
+
+        with patch("zenvi.catalog_views.find_record", return_value=None):
+            page = self.client.get(reverse("zenvi:cve_lookup"), {"cve": identifier})
+        self.assertEqual(page.context["matched_projects"], 1)
+        self.assertNotContains(page, "Corporativo")
+
+        page = self.client.get(reverse("zenvi:dashboard"), {"view": "executivo"})
+        self.assertEqual(
+            [(row["business_unit"], row["projects"], row["with_cve"], row["checked"], row["pending"])
+             for row in page.context["gitlab_coverage"]],
+            [("Produtos", 2, 1, 1, 1)],
+        )
 
     def test_github_follows_cursor_and_keeps_cve_from_advisory(self):
         path = "/repos/empresa/plataforma/dependabot/alerts"

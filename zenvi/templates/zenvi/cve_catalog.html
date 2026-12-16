@@ -24,10 +24,13 @@
   <p><a href="https://nvd.nist.gov/vuln/detail/{{ record.cve_id }}">Abrir na NVD</a></p>
   {% elif not error %}<p>Sem registro no catálogo da NVD.</p>{% endif %}
   {% if error %}<p role="status">{{ error }}</p>{% endif %}
+  {% if matched_projects is not None %}<p><a href="{% url 'zenvi:inventory' %}?cve={{ identifier }}">{{ matched_projects }} repositório{{ matched_projects|pluralize }} com esta CVE aberta</a></p>{% endif %}
 </section>
 <section class="panel">
   <h2>Registros nos relatórios GitLab e GitHub</h2>
-  {% for item in external %}<p><a href="{% url 'zenvi:project_security' item.asset_id %}?state=all">{{ item.asset }}</a> · {{ item.title }} · {{ item.source }} · {{ item.severity }} · {{ item.state }}{% if item.url %} · <a href="{{ item.url }}">Abrir no provedor</a>{% endif %}</p>
+  {% for item in external %}<p><a href="{% url 'zenvi:project_security' item.asset_id %}?state=all&amp;cve={{ identifier }}">{{ item.asset }}</a> · {{ item.asset.squad.business_unit|default:"Sem BU" }} · {{ item.asset.squad|default:"Sem squad" }}<br>
+    {{ item.title }} · {{ item.source }} · {{ item.severity }} · {{ item.state }}{% if item.url %} · <a href="{{ item.url }}">Abrir no provedor</a>{% endif %}</p>
+    {% include "zenvi/repository_alert_location.html" with location=item.location only %}
   {% empty %}<p>Nenhum registro nos relatórios de repositórios já sincronizados no seu escopo.</p>{% endfor %}
   {% if external.has_other_pages %}<nav class="pages" aria-label="Páginas de registros dos provedores">
     {% if external.has_previous %}<a href="?cve={{ identifier }}&amp;provider_page={{ external.previous_page_number }}">Anterior</a>{% endif %}
@@ -38,7 +41,8 @@
 <section class="panel">
   <h2>Achados importados ao DefectDojo</h2>
   {% for finding in confirmed %}
-    <p><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.title }}</a> · {{ finding.test.engagement.product.zenvi_asset }} · {{ finding.severity }} · {% if finding.test.zenvi_feed %}{{ finding.test.zenvi_feed.get_source_display }}{% else %}{{ finding.test.test_type }}{% endif %}{% if finding.is_mitigated %} · Mitigado{% endif %}</p>
+    {% with asset=finding.test.engagement.product.zenvi_asset %}<p><a href="{% url 'zenvi:finding' finding.pk %}">{{ finding.display_title }}</a> · {{ asset }} · {{ asset.squad.business_unit|default:"Sem BU" }} · {{ asset.squad|default:"Sem squad" }} · {{ finding.severity }} · {% if finding.test.zenvi_feed %}{{ finding.test.zenvi_feed.get_source_display }}{% else %}{{ finding.test.test_type }}{% endif %}{% if finding.is_mitigated %} · Mitigado{% endif %}</p>{% endwith %}
+    {% include "zenvi/repository_alert_location.html" with location=finding.display_location only %}
   {% empty %}<p>Nenhum achado importado para esta CVE nos ativos do seu escopo.</p>{% endfor %}
   {% if confirmed.has_other_pages %}<nav class="pages" aria-label="Páginas de achados importados">
     {% if confirmed.has_previous %}<a href="?cve={{ identifier }}&amp;import_page={{ confirmed.previous_page_number }}">Anterior</a>{% endif %}

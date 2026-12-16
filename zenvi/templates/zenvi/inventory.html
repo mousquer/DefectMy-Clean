@@ -92,6 +92,7 @@
         {% include "zenvi/inventory_sort.html" with column=columns.squad only %}
         <th scope="col">Owners</th><th scope="col">CODEOWNERS</th>
         {% include "zenvi/inventory_sort.html" with column=columns.language only %}
+        {% include "zenvi/inventory_sort.html" with column=columns.activity only %}
         {% include "zenvi/inventory_sort.html" with column=columns.commit only %}
         {% include "zenvi/inventory_sort.html" with column=columns.mr only %}
         {% include "zenvi/inventory_sort.html" with column=columns.sca only %}
@@ -109,7 +110,7 @@
         <td>
           <div class="repository-actions">
             <a class="button secondary repository-action" href="{% url 'zenvi:project_technology' asset.pk %}">Tecnologias e endpoints</a>
-            <a class="button secondary repository-action" href="{% url 'zenvi:project_security' asset.pk %}">Relatório do provedor{% if asset.provider_findings %} · {{ asset.provider_findings }}{% endif %}</a>
+            <a class="button secondary repository-action" href="{% url 'zenvi:project_security' asset.pk %}">Segurança e CVEs{% if asset.provider_findings %} · {{ asset.provider_findings }}{% endif %}</a>
             {% if asset.gitlab_id %}
               <a class="button secondary repository-action" href="{% url 'zenvi:code_search' %}?asset={{ asset.pk }}"
                  aria-label="Buscar no código em {{ asset.repository_name }}">
@@ -126,9 +127,10 @@
             {% endif %}
           </div>
         </td>
-        <td>{{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
+        <td>{{ asset.squad.business_unit|default:"Sem BU" }} · {{ asset.squad|default:"Sem squad" }}<br>{{ asset.get_exposure_display }} {{ asset.environments }}<br>{{ asset.tags }}</td>
         <td>{{ asset.owners|join:", "|default:"—" }}</td><td>{{ asset.codeowners|join:", "|default:"—" }}</td>
         <td>{{ asset.display_languages|join:", "|default:"—" }}</td>
+        <td>{{ asset.latest_activity|date:"d/m/Y H:i"|default:"—" }}</td>
         <td>{% if asset.commit_url %}<a href="{{ asset.commit_url }}">{{ asset.commit_sha|slice:":8" }}</a><br>{% endif %}{{ asset.commit_at|date:"d/m/Y H:i"|default:"—" }}{% if asset.commit_author %}<br><span class="muted">{{ asset.commit_author }}</span>{% endif %}</td>
         <td>{% if asset.mr_url %}<a href="{{ asset.mr_url }}">{{ asset.mr_at|date:"d/m/Y H:i" }}</a>{% else %}{{ asset.mr_at|date:"d/m/Y H:i"|default:"—" }}{% endif %}</td>
         <td>
@@ -148,7 +150,7 @@
         </td>
         <td>{{ asset.last_import|date:"d/m/Y H:i"|default:"—" }}</td>
       </tr>
-      {% empty %}<tr><td colspan="11">Nenhum repositório disponível.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="12">Nenhum repositório disponível.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

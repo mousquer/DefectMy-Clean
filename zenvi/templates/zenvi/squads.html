@@ -6,11 +6,12 @@
 <section class="panel">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Squad</th><th>Tech Lead</th><th>PM</th><th>PO</th><th>Coordenador</th><th>Gerente</th><th>Grupo GitLab</th><th>Grupo Okta</th><th>Repositórios</th></tr></thead>
+      <thead><tr><th>Squad</th><th>BU</th><th>Tech Lead</th><th>PM</th><th>PO</th><th>Coordenador</th><th>Gerente</th><th>Grupo GitLab</th><th>Grupo Okta</th><th>Repositórios</th></tr></thead>
       <tbody>
         {% for squad in page %}
           <tr>
             <td>{% if owner and not request.zenvi_preview %}<a href="{% url 'zenvi:squad_edit' squad.pk %}">{{ squad.name }}</a>{% else %}{{ squad.name }}{% endif %}</td>
+            <td>{{ squad.business_unit|default:"Sem BU" }}</td>
             <td>{{ squad.tech_lead.get_full_name|default:squad.tech_lead|default:"—" }}</td>
             <td>{{ squad.product_manager.get_full_name|default:squad.product_manager|default:"—" }}</td>
             <td>{{ squad.product_owner.get_full_name|default:squad.product_owner|default:"—" }}</td>
@@ -20,7 +21,7 @@
             <td>{{ squad.okta_group|default:"—" }}</td>
             <td>{{ squad.repositories }}</td>
           </tr>
-        {% empty %}<tr><td colspan="9">Nenhum squad cadastrado.</td></tr>{% endfor %}
+        {% empty %}<tr><td colspan="10">Nenhum squad cadastrado.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

@@ -12,6 +12,7 @@ https_only = URLValidator(schemes=["https"])
 
 class Squad(models.Model):
     name = models.CharField("Nome", max_length=120, unique=True)
+    business_unit = models.CharField("Unidade de negócio (BU)", max_length=120, blank=True)
     tech_lead = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Tech Lead", on_delete=models.SET_NULL,
                                   related_name="+", null=True, blank=True)
     product_manager = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="PM", on_delete=models.SET_NULL,
@@ -274,6 +275,7 @@ class RepositoryAlert(models.Model):
     severity = models.CharField(max_length=10)
     scanner = models.CharField(max_length=80)
     cves = models.JSONField(default=list)
+    location = models.JSONField(default=dict, blank=True)
     url = models.URLField(max_length=650, blank=True)
     detected_at = models.DateTimeField(null=True, blank=True)
     is_open = models.BooleanField(default=False)

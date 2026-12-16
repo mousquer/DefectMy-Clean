@@ -15,6 +15,9 @@
 <section class="panel">
   <form method="get" class="actions">
     <div><label for="central-query">Projeto ou domínio</label><input id="central-query" name="q" value="{{ term }}"></div>
+    <div><label for="central-bu">BU</label><select id="central-bu" name="business_unit"><option value="">Todas</option>{% for key, label in business_units %}<option value="{{ key }}"{% if key == business_unit %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label for="central-group">Grupo GitLab</label><input id="central-group" name="group" value="{{ group }}" maxlength="250"></div>
+    <div><label for="central-cve">CVE aberta</label><input id="central-cve" name="cve" value="{{ identifier }}" maxlength="32" placeholder="CVE-AAAA-NNNN"></div>
     <div><label for="central-kind">Tipo de aplicação</label><select id="central-kind" name="kind">
       <option value="">Todos</option>{% for key, label in kinds %}<option value="{{ key }}"{% if key == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
       <option value="unknown"{% if kind == "unknown" %} selected{% endif %}>Não classificado</option>
@@ -29,18 +32,22 @@
     <div><label for="central-language">Linguagem</label><input id="central-language" name="language" value="{{ language }}"></div>
     <button>Filtrar</button>
   </form>
+  {% if invalid_cve %}<p role="status">Informe um identificador no formato CVE-AAAA-NNNN.</p>{% endif %}
+  <p><a href="{% url 'zenvi:inventory' %}?business_unit={{ business_unit|urlencode }}&amp;group={{ group|urlencode }}&amp;cve={{ identifier|urlencode }}">Navegar pela árvore de grupos</a></p>
 </section>
 <section class="panel">
   <h2>Projetos e implantação</h2>
   <div class="table-wrap"><table>
-    <thead><tr><th>Repositório</th><th>Tipo</th><th>Endpoints e exposição</th><th>Segurança</th><th>Argo CD e Kubernetes</th></tr></thead>
+    <thead><tr><th>Repositório</th><th>BU / Squad</th><th>Atividade</th><th>Tipo</th><th>Endpoints e exposição</th><th>Segurança</th><th>Argo CD e Kubernetes</th></tr></thead>
     <tbody>{% for row in page %}
       <tr>
         <td><a href="{% url 'zenvi:project_technology' row.asset.pk %}">{{ row.asset }}</a><div class="muted">{{ row.languages|join:", " }}</div></td>
+        <td>{{ row.asset.squad.business_unit|default:"Sem BU" }}<div class="muted">{{ row.asset.squad|default:"Sem squad" }}</div></td>
+        <td>{% include "zenvi/repository_activity.html" with commit_at=row.asset.commit_at commit_url=row.asset.commit_url mr_at=row.asset.mr_at mr_url=row.asset.mr_url only %}</td>
         <td>{{ row.kind }}<div class="muted">{{ row.basis }}</div></td>
         <td>{% if row.exposure == "public" %}Pública confirmada{% elif row.exposure == "internal" %}Interna confirmada{% elif row.exposure == "declared" %}A confirmar{% else %}Sem evidência{% endif %}
         <ul>{% for item in row.endpoints %}<li class="wrap"><a href="{{ item.url }}">{{ item.url }}</a> · {{ item.source }}{% if item.environment %} · {{ item.environment }}{% endif %}</li>{% endfor %}</ul></td>
-        <td><a href="{% url 'zenvi:project_security' row.asset.pk %}">Relatórios dos provedores{% if row.alerts %} · {{ row.alerts }} abertos{% endif %}</a></td>
+        <td><a href="{% url 'zenvi:project_security' row.asset.pk %}{% if identifier %}?cve={{ identifier|urlencode }}{% endif %}">Segurança e CVEs{% if row.alerts %} · {{ row.alerts }} alertas do provedor{% endif %}</a></td>
         <td>
           {% for item in row.argo %}<p>{{ item.kind }} · {{ item.name }}{% if item.namespace %} · {{ item.namespace }}{% endif %}{% if item.revision %} · {{ item.revision }}{% endif %}
             <br><small>{{ item.asset }} · <code>{{ item.file }}</code>{% if item.path %} → <code>{{ item.path }}</code>{% endif %}</small></p>
@@ -50,7 +57,7 @@
           {% if not row.argo and not row.manifests and not row.tenable %}Sem evidência coletada{% endif %}
         </td>
       </tr>
-    {% empty %}<tr><td colspan="5">Nenhum projeto para este filtro.</td></tr>{% endfor %}</tbody>
+    {% empty %}<tr><td colspan="7">Nenhum projeto para este filtro.</td></tr>{% endfor %}</tbody>
   </table></div>
   {% include "zenvi/pagination.html" %}
 </section>
